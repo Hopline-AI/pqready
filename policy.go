@@ -23,6 +23,7 @@ var severityRank = map[string]int{high: 0, medium: 1, unknown: 2, low: 3}
 type Policy struct {
 	Name           string
 	TLSKex, SSHKex []string // key exchanges that count as post-quantum
+	Transitional   []string // post-quantum key exchanges that fall short of the policy only in form
 	AES256Only     bool
 	Sunset         time.Time // classical certificates valid past this are flagged
 	SunsetSource   string
@@ -34,15 +35,18 @@ var policies = map[string]Policy{
 		TLSKex: []string{"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM1024"},
 		// sntrup761 is not a NIST standard, but it is OpenSSH's long-standing hybrid and
 		// does protect recorded traffic; the report names it so readers can judge.
-		SSHKex: []string{"mlkem768x25519-sha256", "mlkem768nistp256-sha256", "mlkem1024nistp384-sha384",
+		SSHKex: []string{"mlkem768x25519-sha256", "mlkem768nistp256-sha256", "mlkem1024nistp384-sha384", "mlkem1024-sha384",
 			"sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"},
 		Sunset:       time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC),
 		SunsetSource: "NIST IR 8547's proposed 2035 cut-off",
 	},
+	// NSA's CNSA 2.0 profiles name pure ML-KEM-1024 only (draft-becker-cnsa2-tls-profile-06,
+	// draft-becker-cnsa2-ssh-profile-07). Its hybrids with P-384 are transitional.
 	"cnsa2": {
 		Name:         "cnsa2",
-		TLSKex:       []string{"SecP384r1MLKEM1024", "MLKEM1024"},
-		SSHKex:       []string{"mlkem1024nistp384-sha384"},
+		TLSKex:       []string{"MLKEM1024"},
+		SSHKex:       []string{"mlkem1024-sha384"},
+		Transitional: []string{"SecP384r1MLKEM1024", "mlkem1024nistp384-sha384"},
 		AES256Only:   true,
 		Sunset:       time.Date(2033, 1, 1, 0, 0, 0, 0, time.UTC),
 		SunsetSource: "CNSA 2.0's 2033 deadline",
@@ -71,7 +75,7 @@ func assess(r *Result, p Policy) {
 	}
 	switch r.Protocol {
 	case "tls":
-		kexFinding(add, r.PQGroups, p.TLSKex, p.Name, kexName(r))
+		kexFinding(add, r.PQGroups, p.TLSKex, p, kexName(r))
 		if len(r.PQGroups) > 0 && r.Group != "" && !isPQ(r.Group) && !r.PQHelloDropped {
 			add(medium, "kex-prefers-classical", "Accepts %s, but chose %s when a modern client offered both.", strings.Join(r.PQGroups, ", "), r.Group)
 		}
@@ -118,7 +122,7 @@ func assess(r *Result, p Policy) {
 					pq = append(pq, k)
 				}
 			}
-			kexFinding(add, pq, p.SSHKex, p.Name, strings.Join(r.Kex, ", "))
+			kexFinding(add, pq, p.SSHKex, p, strings.Join(r.Kex, ", "))
 		}
 		var legacy []string
 		for _, a := range slices.Concat(r.Kex, r.HostKeys, r.Ciphers) {
@@ -289,14 +293,16 @@ func allowedLegacy(s Setting) []string {
 }
 
 // kexFinding flags an endpoint whose post-quantum key exchanges (pq) include none the policy accepts.
-func kexFinding(add func(string, string, string, ...any), pq, accepted []string, policy, classical string) {
-	for _, k := range pq {
-		if slices.Contains(accepted, k) {
-			return
-		}
+func kexFinding(add func(string, string, string, ...any), pq, accepted []string, p Policy, classical string) {
+	if slices.ContainsFunc(pq, func(k string) bool { return slices.Contains(accepted, k) }) {
+		return
+	}
+	if i := slices.IndexFunc(pq, func(k string) bool { return slices.Contains(p.Transitional, k) }); i >= 0 {
+		add(medium, "kex-transitional", "Supports %s, a hybrid with the right ML-KEM strength; the %s policy names %s on its own.", pq[i], p.Name, strings.Join(accepted, " or "))
+		return
 	}
 	if len(pq) > 0 {
-		add(high, "kex-below-policy", "Supports %s, but the %s policy requires %s.", strings.Join(pq, ", "), policy, strings.Join(accepted, " or "))
+		add(high, "kex-below-policy", "Supports %s, but the %s policy requires %s.", strings.Join(pq, ", "), p.Name, strings.Join(accepted, " or "))
 		return
 	}
 	add(high, "kex-not-pq", "Key exchange is classical (%s). Traffic recorded today can be decrypted once a large quantum computer exists.", classical)

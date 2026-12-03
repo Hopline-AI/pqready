@@ -389,6 +389,22 @@ func TestCNSA2(t *testing.T) {
 	if got, want := ids(cnsa), []string{"kex-below-policy", "symmetric-below-policy"}; !slices.Equal(got, want) {
 		t.Errorf("cnsa2 findings = %v, want %v", got, want)
 	}
+
+	// NSA's profiles name pure ML-KEM-1024; its P-384 hybrids are transitional.
+	for _, c := range []struct {
+		r    *Result
+		want []string
+	}{
+		{&Result{Protocol: "tls", Group: "MLKEM1024", PQGroups: []string{"MLKEM1024"}, Cipher: "TLS_AES_256_GCM_SHA384"}, nil},
+		{&Result{Protocol: "tls", Group: "SecP384r1MLKEM1024", PQGroups: []string{"SecP384r1MLKEM1024"}, Cipher: "TLS_AES_256_GCM_SHA384"}, []string{"kex-transitional"}},
+		{&Result{Protocol: "ssh", Kex: []string{"mlkem1024-sha384"}, Ciphers: []string{"aes256-gcm@openssh.com"}}, nil},
+		{&Result{Protocol: "ssh", Kex: []string{"mlkem1024nistp384-sha384", "mlkem768x25519-sha256"}, Ciphers: []string{"aes256-gcm@openssh.com"}}, []string{"kex-transitional"}},
+	} {
+		assess(c.r, policies["cnsa2"])
+		if got := ids(c.r); !slices.Equal(got, c.want) {
+			t.Errorf("cnsa2 %s %v%v: findings %v, want %v", c.r.Protocol, c.r.PQGroups, c.r.Kex, got, c.want)
+		}
+	}
 }
 
 func TestReports(t *testing.T) {
