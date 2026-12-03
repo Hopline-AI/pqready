@@ -27,6 +27,7 @@ var classicalGroups = []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tl
 
 type Result struct {
 	Target, Addr, Protocol string // Protocol: tls, ssh or file
+	IP                     string // the address every probe of this endpoint went to
 	StartTLS               string // smtp, imap, pop3, ldap, ftp or postgres when TLS starts mid-stream
 	Err                    string // set when the endpoint could not be scanned at all
 
@@ -164,14 +165,32 @@ func handshake(r *Result, sni string, timeout time.Duration, cfg *tls.Config) (*
 	return &st, nil
 }
 
+// pin records the address the first connection reached. Later probes go to the same
+// address, so a load-balanced name cannot mix answers from different servers and DNS
+// is asked once per endpoint.
+func pin(r *Result, c net.Conn) {
+	if ta, ok := c.RemoteAddr().(*net.TCPAddr); ok && r.IP == "" {
+		r.IP = ta.IP.String()
+	}
+}
+
+func pinned(r *Result) string {
+	if r.IP == "" {
+		return r.Addr
+	}
+	_, port, _ := net.SplitHostPort(r.Addr)
+	return net.JoinHostPort(r.IP, port)
+}
+
 // dial connects to the endpoint and, for STARTTLS services, runs the plaintext
 // exchange up to the point where the TLS handshake begins. Every TLS probe uses it.
 func dial(ctx context.Context, r *Result) (net.Conn, error) {
 	d := net.Dialer{Timeout: connectTimeout}
-	c, err := d.DialContext(ctx, "tcp", r.Addr)
+	c, err := d.DialContext(ctx, "tcp", pinned(r))
 	if err != nil {
 		return nil, err
 	}
+	pin(r, c)
 	if dl, ok := ctx.Deadline(); ok {
 		c.SetDeadline(dl)
 	}
@@ -221,6 +240,7 @@ func scanSSH(r *Result, timeout time.Duration) {
 		return
 	}
 	defer c.Close()
+	pin(r, c)
 	c.SetDeadline(time.Now().Add(timeout))
 
 	// Send our identification first: some servers wait for the client's.

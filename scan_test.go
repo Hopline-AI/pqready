@@ -149,6 +149,9 @@ func TestTLS(t *testing.T) {
 			if got := ids(r); !slices.Equal(got, tt.want) {
 				t.Errorf("findings = %v, want %v\n%+v", got, tt.want, r.Findings)
 			}
+			if r.IP != "127.0.0.1" {
+				t.Errorf("IP = %q, want the pinned 127.0.0.1", r.IP)
+			}
 			if !slices.Equal(r.PQGroups, tt.pq) {
 				t.Errorf("PQGroups = %v, want %v", r.PQGroups, tt.pq)
 			}
