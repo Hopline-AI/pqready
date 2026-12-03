@@ -70,12 +70,16 @@ func legacyTLS(r *Result, host string, timeout time.Duration) {
 		}
 		return v, s
 	}
+	noBase := r.Cipher == "" // Go's handshake failed: record what the legacy probes negotiate
 	for _, v := range []uint16{tls.VersionTLS10, tls.VersionTLS11, tls.VersionTLS12, tls.VersionTLS13} {
 		name := tls.VersionName(v)
 		ok := name == r.Version // TLS 1.3 is known only from Go's handshake
 		if !ok && v < tls.VersionTLS13 {
-			got, _ := probe(name, v, legacySuites)
+			got, s := probe(name, v, legacySuites)
 			ok = got == v // a ServerHello for another version means no
+			if ok && noBase {
+				r.Cipher = tls.CipherSuiteName(s)
+			}
 		}
 		if ok {
 			r.Versions = append(r.Versions, name)

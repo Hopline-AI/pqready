@@ -101,7 +101,14 @@ func scanTLS(r *Result, host string, timeout time.Duration) {
 		}
 	}
 	if st == nil {
-		r.Err = "no TLS 1.2+ handshake: " + err.Error()
+		// Go's client no longer offers TLS 1.0/1.1 or RSA key transport, so the worst
+		// servers fail here. The raw probes still reach them.
+		legacyTLS(r, host, timeout)
+		if len(r.Versions) == 0 {
+			r.Err = "no TLS handshake: " + err.Error()
+			return
+		}
+		r.Version = r.Versions[len(r.Versions)-1]
 		return
 	}
 

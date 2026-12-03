@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -64,7 +63,7 @@ func assess(r *Result, p Policy) {
 	}
 	switch r.Protocol {
 	case "tls":
-		kexFinding(add, r.PQGroups, p.TLSKex, p.Name, cmp.Or(r.Group, "RSA key transport"))
+		kexFinding(add, r.PQGroups, p.TLSKex, p.Name, kexName(r))
 		if len(r.PQGroups) > 0 && r.Group != "" && !isPQ(r.Group) && !r.PQHelloDropped {
 			add(medium, "kex-prefers-classical", "Accepts %s, but chose %s when a modern client offered both.", strings.Join(r.PQGroups, ", "), r.Group)
 		}
@@ -144,6 +143,17 @@ func assess(r *Result, p Policy) {
 		}
 	}
 	slices.SortStableFunc(r.Findings, func(a, b Finding) int { return severityRank[a.Severity] - severityRank[b.Severity] })
+}
+
+// kexName names the key exchange a TLS endpoint negotiated.
+func kexName(r *Result) string {
+	switch {
+	case r.Group != "":
+		return r.Group
+	case strings.HasPrefix(r.Cipher, "TLS_RSA_"):
+		return "RSA key transport"
+	}
+	return "classical ECDHE or DHE"
 }
 
 // kexFinding flags an endpoint whose post-quantum key exchanges (pq) include none the policy accepts.

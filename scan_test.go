@@ -129,6 +129,12 @@ func TestLegacyTLS(t *testing.T) {
 			[]string{"3DES: TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA"}, []string{"weak-cipher", "classical-auth"}},
 		{"TLS 1.3 only", serveTLS(t, &tls.Config{Certificates: ecCert, MinVersion: tls.VersionTLS13}),
 			[]string{"TLS 1.3"}, false, nil, []string{"classical-auth"}},
+		// Go's own client cannot reach these two; the raw probes must still report them.
+		{"TLS 1.1 at most", serveTLS(t, &tls.Config{Certificates: ecCert, MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11}),
+			[]string{"TLS 1.0", "TLS 1.1"}, false, nil, []string{"kex-not-pq", "legacy-tls"}},
+		{"TLS 1.2 with only RSA key transport", serveTLS(t, &tls.Config{Certificates: rsaCert, MaxVersion: tls.VersionTLS12,
+			CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}}),
+			[]string{"TLS 1.2"}, true, nil, []string{"kex-not-pq", "rsa-key-transport"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := scanAddr(t, tt.addr, "tls", policies["nist"])
