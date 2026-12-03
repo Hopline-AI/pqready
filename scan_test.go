@@ -101,6 +101,119 @@ func TestTLS(t *testing.T) {
 	})
 }
 
+func TestLegacyTLS(t *testing.T) {
+	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	rk, _ := rsa.GenerateKey(rand.Reader, 2048)
+	soon := time.Now().Add(24 * time.Hour)
+	ecCert := []tls.Certificate{selfSigned(t, ec, soon)}
+	rsaCert := []tls.Certificate{selfSigned(t, rk, soon)}
+	tls10 := serveTLS(t, &tls.Config{Certificates: ecCert, MinVersion: tls.VersionTLS10})
+
+	for _, tt := range []struct {
+		name     string
+		addr     string
+		versions []string
+		rsa      bool
+		weak     []string
+		want     []string // finding IDs
+	}{
+		{"TLS 1.0", tls10, []string{"TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"}, false, nil,
+			[]string{"legacy-tls", "classical-auth"}},
+		{"TLS 1.0 behind a warning alert", warnFirst(t, tls10), []string{"TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"}, false, nil,
+			[]string{"legacy-tls", "classical-auth"}},
+		{"RSA key transport", serveTLS(t, &tls.Config{Certificates: rsaCert,
+			CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_GCM_SHA256}}), []string{"TLS 1.2", "TLS 1.3"}, true, nil,
+			[]string{"rsa-key-transport", "classical-auth"}},
+		{"3DES", serveTLS(t, &tls.Config{Certificates: rsaCert,
+			CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA}}), []string{"TLS 1.2", "TLS 1.3"}, false,
+			[]string{"3DES: TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA"}, []string{"weak-cipher", "classical-auth"}},
+		{"TLS 1.3 only", serveTLS(t, &tls.Config{Certificates: ecCert, MinVersion: tls.VersionTLS13}),
+			[]string{"TLS 1.3"}, false, nil, []string{"classical-auth"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := scanAddr(t, tt.addr, "tls", policies["nist"])
+			if r.Err != "" || len(r.Unknown) > 0 {
+				t.Fatalf("Err %q, Unknown %v", r.Err, r.Unknown)
+			}
+			if !slices.Equal(r.Versions, tt.versions) || r.RSAKeyTransport != tt.rsa || !slices.Equal(r.WeakCiphers, tt.weak) {
+				t.Errorf("Versions %v, RSAKeyTransport %v, WeakCiphers %v; want %v, %v, %v",
+					r.Versions, r.RSAKeyTransport, r.WeakCiphers, tt.versions, tt.rsa, tt.weak)
+			}
+			if got := ids(r); !slices.Equal(got, tt.want) {
+				t.Errorf("findings = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	// Go's own handshake cannot reach a TLS 1.0-only server, so probe it directly.
+	t.Run("ServerHello for a lower version is a no", func(t *testing.T) {
+		r := &Result{Addr: serveTLS(t, &tls.Config{Certificates: ecCert, MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS10})}
+		legacyTLS(r, "127.0.0.1", 2*time.Second)
+		if !slices.Equal(r.Versions, []string{"TLS 1.0"}) || len(r.Unknown) > 0 {
+			t.Errorf("Versions %v, Unknown %v; want [TLS 1.0] and none", r.Versions, r.Unknown)
+		}
+	})
+
+	t.Run("garbage reply is inconclusive", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func() { io.WriteString(c, "HTTP/1.1 400 Bad Request\r\n\r\n"); io.Copy(io.Discard, c); c.Close() }()
+			}
+		}()
+		r := &Result{Addr: ln.Addr().String()}
+		legacyTLS(r, "127.0.0.1", 2*time.Second)
+		if len(r.Versions) > 0 || r.RSAKeyTransport || len(r.WeakCiphers) > 0 || len(r.Unknown) != 9 {
+			t.Fatalf("Versions %v, RSAKeyTransport %v, WeakCiphers %v, Unknown %v; want only 9 unknowns",
+				r.Versions, r.RSAKeyTransport, r.WeakCiphers, r.Unknown)
+		}
+		for _, u := range r.Unknown {
+			if !strings.Contains(u, "not a TLS handshake reply") {
+				t.Errorf("Unknown %q, want a not-TLS note", u)
+			}
+		}
+	})
+}
+
+// warnFirst fronts backend with a proxy that sends a warning-level unrecognized_name
+// alert before the backend's reply, as some Apache servers do.
+func warnFirst(t *testing.T, backend string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				b, err := net.Dial("tcp", backend)
+				if err != nil {
+					return
+				}
+				defer b.Close()
+				c.Write([]byte{21, 3, 1, 0, 2, 1, 112})
+				go io.Copy(b, c)
+				io.Copy(c, b)
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
 func TestSSH(t *testing.T) {
 	nist := policies["nist"]
 	for _, tt := range []struct {

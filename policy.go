@@ -71,6 +71,21 @@ func assess(r *Result, p Policy) {
 		if r.PQHelloDropped {
 			add(high, "pq-hello-dropped", "A client offering ML-KEM could not connect; a classical-only client could. Something on the path rejects the larger post-quantum ClientHello, which current browsers already send.")
 		}
+		var legacy []string
+		for _, v := range r.Versions {
+			if v == "TLS 1.0" || v == "TLS 1.1" {
+				legacy = append(legacy, v)
+			}
+		}
+		if len(legacy) > 0 {
+			add(high, "legacy-tls", "Accepts %s, deprecated by RFC 8996.", strings.Join(legacy, ", "))
+		}
+		if r.RSAKeyTransport {
+			add(high, "rsa-key-transport", "Accepts RSA key transport (TLS_RSA_* suites), which has no forward secrecy: every recorded session falls with the server's RSA key.")
+		}
+		if len(r.WeakCiphers) > 0 {
+			add(high, "weak-cipher", "Accepts %s.", strings.Join(r.WeakCiphers, "; "))
+		}
 		if len(r.Unknown) > 0 {
 			add(unknown, "probe-inconclusive", "No clear answer (timeout or reset, not a TLS alert): %s.", strings.Join(r.Unknown, "; "))
 		}

@@ -130,6 +130,7 @@ func scanTLS(r *Result, host string, timeout time.Duration) {
 			r.Unknown = append(r.Unknown, fmt.Sprintf("%s probe: %v", g, err))
 		}
 	}
+	legacyTLS(r, host, timeout)
 }
 
 func handshake(r *Result, sni string, timeout time.Duration, cfg *tls.Config) (*tls.ConnectionState, error) {
