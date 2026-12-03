@@ -37,7 +37,7 @@ func redact(results []*Result) {
 
 	names := map[string]string{}
 	add := func(kind, s string) {
-		if s != "" {
+		if _, done := names[s]; s != "" && !done {
 			names[s] = alias(kind, s)
 		}
 	}
@@ -47,13 +47,14 @@ func redact(results []*Result) {
 		} else if host, _, err := net.SplitHostPort(r.Addr); err == nil {
 			add("host", host)
 		}
+		add("ip", r.IP) // also catches IPv6, which the IPv4 pattern below does not
 		for i := range r.Certs {
 			if own := i == 0 || !r.PublicChain; own {
 				c := &r.Certs[i]
-				add("cn", commonName(c.Subject))
+				add("host", commonName(c.Subject)) // same alias as the hostname it usually is
 				add("subject", c.Subject)
 				if !r.PublicChain {
-					add("cn", commonName(c.Issuer))
+					add("host", commonName(c.Issuer))
 					add("issuer", c.Issuer)
 				}
 				// A fingerprint or exact validity time finds the certificate in public CT logs.
@@ -78,7 +79,7 @@ func redact(results []*Result) {
 	}
 
 	for _, r := range results {
-		r.Target, r.Addr, r.Err = clean(r.Target), clean(r.Addr), clean(r.Err)
+		r.Target, r.Addr, r.IP, r.Err = clean(r.Target), clean(r.Addr), clean(r.IP), clean(r.Err)
 		for i := range r.Certs {
 			r.Certs[i].Subject, r.Certs[i].Issuer = clean(r.Certs[i].Subject), clean(r.Certs[i].Issuer)
 		}
