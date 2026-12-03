@@ -16,6 +16,8 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -404,6 +406,23 @@ func TestCNSA2(t *testing.T) {
 		if got := ids(c.r); !slices.Equal(got, c.want) {
 			t.Errorf("cnsa2 %s %v%v: findings %v, want %v", c.r.Protocol, c.r.PQGroups, c.r.Kex, got, c.want)
 		}
+	}
+}
+
+// Every finding the policy can raise must come with a fix line.
+func TestFixes(t *testing.T) {
+	src, err := os.ReadFile("policy.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`add\((?:high|medium|low|unknown), "([a-z-]+)"`).FindAllSubmatch(src, -1) {
+		if fixes[string(m[1])] == "" {
+			t.Errorf("finding %s has no fix", m[1])
+		}
+	}
+	ssh, tls := &Result{Protocol: "ssh"}, &Result{Protocol: "tls"}
+	if fix(ssh, "kex-not-pq") == fix(tls, "kex-not-pq") || !strings.Contains(fix(ssh, "kex-not-pq"), "OpenSSH") {
+		t.Error("SSH endpoints should get the SSH variant of a fix")
 	}
 }
 

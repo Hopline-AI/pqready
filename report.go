@@ -109,12 +109,38 @@ func printText(w io.Writer, results []*Result, p Policy, at time.Time) {
 		}
 		fmt.Fprintln(w)
 	}
+	printFixes(w, results)
 	s := summarise(results)
 	if isLocal(results) {
 		fmt.Fprintf(w, "%d files with cryptography · %d pin classical key exchange · %d high findings\n", s.Endpoints, s.Pinned, s.High)
 		return
 	}
 	fmt.Fprintf(w, "%d endpoints · %d scanned · %d meet the %s key-exchange policy · %d high findings\n", s.Endpoints, s.Scanned, s.Ready, p.Name, s.High)
+}
+
+// printFixes prints the remediation for each kind of finding once.
+func printFixes(w io.Writer, results []*Result) {
+	seen := map[string]bool{}
+	for _, r := range results {
+		for _, f := range r.Findings {
+			line := fix(r, f.ID)
+			if line == "" || seen[line] {
+				continue
+			}
+			if len(seen) == 0 {
+				fmt.Fprintln(w, "How to fix")
+			}
+			seen[line] = true
+			label := f.ID
+			if fixes[f.ID+"/"+r.Protocol] != "" {
+				label += " (" + strings.ToUpper(r.Protocol) + ")"
+			}
+			fmt.Fprintf(w, "  %s  %s\n", label, line)
+		}
+	}
+	if len(seen) > 0 {
+		fmt.Fprintln(w)
+	}
 }
 
 //go:embed report.html
@@ -125,6 +151,7 @@ var reportTmpl = template.Must(template.New("report").Funcs(template.FuncMap{
 	"lower":      strings.ToLower,
 	"pq":         pqOffered,
 	"kex":        kexName,
+	"fix":        fix,
 	"contents":   contents,
 	"truststore": isTrustStore,
 	"date":       func(t time.Time) string { return t.Format("2006-01-02") },
@@ -230,6 +257,9 @@ func writeCBOM(w io.Writer, results []*Result, p Policy, at time.Time) error {
 		var props []cdx.Property
 		for _, f := range r.Findings {
 			props = append(props, cdx.Property{Name: "pqready:finding", Value: f.Severity + " " + f.ID + ": " + f.Detail})
+			if fx := fix(r, f.ID); fx != "" {
+				props = append(props, cdx.Property{Name: "pqready:fix", Value: f.ID + ": " + fx})
+			}
 		}
 		if r.Protocol == "file" {
 			for _, c := range r.Certs {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -306,4 +307,37 @@ func kexFinding(add func(string, string, string, ...any), pq, accepted []string,
 		return
 	}
 	add(high, "kex-not-pq", "Key exchange is classical (%s). Traffic recorded today can be decrypted once a large quantum computer exists.", classical)
+}
+
+// fixes holds one line of remediation per finding ID; "id/ssh" overrides it for SSH.
+// Versions are from vendor release notes read on 2026-12-04; docs/REMEDIATION.md has the sources.
+var fixes = map[string]string{
+	"kex-not-pq":                 "Enable hybrid X25519MLKEM768 with TLS 1.3. It is on by default in OpenSSL 3.5+, Go 1.24+, JDK 27+, Caddy 2.10+ and Envoy 1.40+; Windows Schannel and most appliances need it switched on. nginx on OpenSSL 3.5: ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;",
+	"kex-not-pq/ssh":             "Upgrade to OpenSSH 10.0+ (mlkem768x25519-sha256 is the default; 9.9 offers it, 9.0 offers sntrup761x25519-sha512) and check that KexAlgorithms does not remove it.",
+	"kex-below-policy":           "Offer ML-KEM-1024 first, e.g. OpenSSL 3.5+ Groups MLKEM1024:SecP384r1MLKEM1024:X25519MLKEM768. Go 1.27+ supports MLKEM1024.",
+	"kex-below-policy/ssh":       "Upstream OpenSSH has no ML-KEM-1024 method yet. Some vendor builds offer mlkem1024nistp384-sha384; record an exception until one offering mlkem1024-sha384 exists.",
+	"kex-transitional":           "Add pure MLKEM1024 ahead of the hybrid, e.g. OpenSSL 3.5+ Groups MLKEM1024:SecP384r1MLKEM1024. NSA's draft CNSA 2.0 profiles name ML-KEM-1024 on its own.",
+	"kex-transitional/ssh":       "NSA's draft CNSA 2.0 SSH profile names mlkem1024-sha384. Move to it when your SSH server offers it; until then record the hybrid as an exception.",
+	"kex-prefers-classical":      "The server's group order puts a classical group first. List the hybrid first: nginx ssl_ecdh_curve X25519MLKEM768:X25519; Apache SSLOpenSSLConfCmd Groups X25519MLKEM768:X25519; Windows Enable-TlsEccCurve with -Position 0.",
+	"pq-hello-dropped":           "A firewall, IPS or load balancer drops the larger ClientHello (it spans two TCP packets). Upgrade that device's firmware; known cases are listed at tldr.fail. Do not turn off post-quantum key exchange in clients as the fix.",
+	"probe-inconclusive":         "The server closed or timed out without a TLS alert. Rescan with a longer -timeout; if it repeats, check for a middlebox between scanner and server.",
+	"legacy-tls":                 "Disable TLS 1.0 and 1.1 (RFC 8996) and enable TLS 1.3, which hybrid key exchange needs. nginx: ssl_protocols TLSv1.2 TLSv1.3; Apache: SSLProtocol -all +TLSv1.2 +TLSv1.3",
+	"rsa-key-transport":          "Remove TLS_RSA_WITH_* suites: no forward secrecy, so recorded traffic falls with the RSA key. Allow ECDHE suites only, e.g. nginx ssl_ciphers ECDHE+AESGCM:ECDHE+CHACHA20;",
+	"weak-cipher":                "Disable RC4, 3DES, NULL, EXPORT and anonymous suites (RFC 9325). Keep AES-GCM and ChaCha20-Poly1305 only.",
+	"symmetric-below-policy":     "CNSA 2.0 requires AES-256: prefer TLS_AES_256_GCM_SHA384, and ECDHE AES256-GCM-SHA384 suites in TLS 1.2.",
+	"symmetric-below-policy/ssh": "CNSA 2.0 requires AES-256: set Ciphers aes256-gcm@openssh.com,aes256-ctr",
+	"weak-certificate":           "Reissue with RSA-2048+ or ECDSA P-256+ and a SHA-256+ signature.",
+	"weak-key":                   "Replace this key with RSA-2048+, ECDSA P-256+ or Ed25519, and reissue whatever it signs.",
+	"long-lived-classical-cert":  "Shorten the validity, or plan to replace it with ML-DSA before the policy's cut-off. Private CAs first: they sign everything below them.",
+	"classical-auth":             "Expected today: public CAs cannot issue ML-DSA certificates yet. Fix key exchange first; plan ML-DSA for private PKI.",
+	"classical-auth/ssh":         "Expected today. Fix key exchange first; plan post-quantum host keys once your SSH server supports them.",
+	"kex-pinned-classical":       "Put X25519MLKEM768 (SSH: mlkem768x25519-sha256) first in the list, or delete the setting to inherit the library default.",
+	"legacy-ssh":                 "Upgrade the SSH server and remove diffie-hellman-group1-sha1, ssh-dss and ssh-rsa (SHA-1) from its configuration.",
+	"trust-store":                "Nothing to do: roots change as their CAs migrate. Keep the bundle updated.",
+	"not-inspected":              "Inspect it by hand, or rerun with the password-protected parts unlocked.",
+}
+
+// fix returns the remediation line for a finding on r.
+func fix(r *Result, id string) string {
+	return cmp.Or(fixes[id+"/"+r.Protocol], fixes[id])
 }

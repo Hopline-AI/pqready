@@ -35,6 +35,7 @@
   li:last-child { border-bottom: 0; }
   .sev { font: 700 11px/1.9 ui-sans-serif, system-ui, sans-serif; letter-spacing: 0.04em; }
   .high { color: var(--high); } .medium { color: var(--medium); } .unknown { color: var(--unknown); } .low { color: var(--low); }
+  .fix { display: block; margin-top: 2px; color: var(--muted); }
   .id { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); display: block; }
   .ok { color: var(--low); font-weight: 600; } .no { color: var(--high); font-weight: 600; }
   .err { color: var(--high); }
@@ -72,7 +73,7 @@
   </div>
 
   <h2>{{if .Local}}Files{{else}}Endpoints{{end}}</h2>
-  {{range .Results}}
+  {{range $r := .Results}}
   <article>
     <h3>{{.Addr}}{{if .Err}}<span class="tag">not scanned</span>{{else if eq .Protocol "file"}}<span class="tag">{{or (join (contents .) " · ") "file"}}</span>{{else if eq .Protocol "tls"}}<span class="tag">{{.Version}}</span>{{else}}<span class="tag">SSH</span>{{end}}</h3>
     {{if .Err}}
@@ -101,7 +102,7 @@
     {{end}}
     {{with .Findings}}
     <ul>
-      {{range .}}<li><span class="sev {{lower .Severity}}">{{.Severity}}</span><span>{{.Detail}}<span class="id">{{.ID}}</span></span></li>{{end}}
+      {{range .}}<li><span class="sev {{lower .Severity}}">{{.Severity}}</span><span>{{.Detail}}{{with fix $r .ID}}<span class="fix">Fix: {{.}}</span>{{end}}<span class="id">{{.ID}}</span></span></li>{{end}}
     </ul>
     {{end}}
   </article>
