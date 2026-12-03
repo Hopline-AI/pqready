@@ -25,25 +25,89 @@ import (
 )
 
 func TestParseTarget(t *testing.T) {
-	for in, want := range map[string]target{
-		"example.com":            {host: "example.com", port: "443", proto: "tls"},
-		"example.com:8443":       {host: "example.com", port: "8443", proto: "tls"},
-		"example.com:22":         {host: "example.com", port: "22", proto: "ssh"},
-		"ssh://example.com":      {host: "example.com", port: "22", proto: "ssh"},
-		"ssh://example.com:2222": {host: "example.com", port: "2222", proto: "ssh"},
-		"tls://example.com:22":   {host: "example.com", port: "22", proto: "tls"},
-		"https://example.com/a":  {host: "example.com", port: "443", proto: "tls"},
-		"[2001:db8::1]:443":      {host: "2001:db8::1", port: "443", proto: "tls"},
+	for _, tt := range []struct {
+		in    string
+		ports []string
+		want  string // endpoints as addr/proto[+starttls], * marking range addresses
+	}{
+		{"example.com", nil, "example.com:443/tls"},
+		{"example.com:8443", nil, "example.com:8443/tls"},
+		{"example.com:22", nil, "example.com:22/ssh"},
+		{"ssh://example.com", nil, "example.com:22/ssh"},
+		{"ssh://example.com:2222", nil, "example.com:2222/ssh"},
+		{"tls://example.com:22", nil, "example.com:22/tls"},
+		{"https://example.com/a", nil, "example.com:443/tls"},
+		{"[2001:db8::1]:443", nil, "[2001:db8::1]:443/tls"},
+
+		{"SMTP://m.example.com", nil, "m.example.com:25/tls+smtp"},
+		{"smtp://m.example.com:587", nil, "m.example.com:587/tls+smtp"},
+		{"imap://m.example.com", nil, "m.example.com:143/tls+imap"},
+		{"pop3://m.example.com", nil, "m.example.com:110/tls+pop3"},
+		{"ftp://m.example.com", nil, "m.example.com:21/tls+ftp"},
+		{"ldap://m.example.com", nil, "m.example.com:389/tls+ldap"},
+		{"postgres://u@db.example.com/app", nil, "db.example.com:5432/tls+postgres"},
+		{"smtps://m.example.com", nil, "m.example.com:465/tls"},
+		{"imaps://m.example.com", nil, "m.example.com:993/tls"},
+		{"pop3s://m.example.com", nil, "m.example.com:995/tls"},
+		{"ftps://m.example.com", nil, "m.example.com:990/tls"},
+		{"ldaps://m.example.com", nil, "m.example.com:636/tls"},
+		{"m.example.com:25", nil, "m.example.com:25/tls+smtp"},
+		{"m.example.com:587", nil, "m.example.com:587/tls+smtp"},
+		{"m.example.com:143", nil, "m.example.com:143/tls+imap"},
+		{"m.example.com:110", nil, "m.example.com:110/tls+pop3"},
+		{"m.example.com:21", nil, "m.example.com:21/tls+ftp"},
+		{"m.example.com:389", nil, "m.example.com:389/tls+ldap"},
+		{"m.example.com:5432", nil, "m.example.com:5432/tls+postgres"},
+		{"m.example.com:465", nil, "m.example.com:465/tls"},
+
+		// -p applies where the target names no port; an explicit scheme beats the port's usual service.
+		{"example.com", []string{"443", "22", "587"}, "example.com:443/tls example.com:22/ssh example.com:587/tls+smtp"},
+		{"example.com:8443", []string{"22"}, "example.com:8443/tls"},
+		{"ssh://example.com", []string{"22", "2222"}, "example.com:22/ssh example.com:2222/ssh"},
+		{"imaps://example.com", []string{"143"}, "example.com:143/tls"},
+
+		{"192.0.2.9/30", nil, "192.0.2.8:443/tls* 192.0.2.9:443/tls* 192.0.2.10:443/tls* 192.0.2.11:443/tls*"},
+		{"192.0.2.0/31", []string{"22", "25"}, "192.0.2.0:22/ssh* 192.0.2.0:25/tls+smtp* 192.0.2.1:22/ssh* 192.0.2.1:25/tls+smtp*"},
+		{"smtp://192.0.2.7/32", nil, "192.0.2.7:25/tls+smtp*"},
+		{"2001:db8::/127", []string{"443"}, "[2001:db8::]:443/tls* [2001:db8::1]:443/tls*"},
+		{"ssh://2001:db8::ff/127", nil, "[2001:db8::fe]:22/ssh* [2001:db8::ff]:22/ssh*"},
 	} {
-		got, err := parseTarget(in)
-		want.raw = in
-		if err != nil || got != want {
-			t.Errorf("parseTarget(%q) = %+v, %v; want %+v", in, got, err, want)
+		got, err := parseTarget(tt.in, tt.ports)
+		var s []string
+		for _, e := range got {
+			x := net.JoinHostPort(e.host, e.port) + "/" + e.proto
+			if e.starttls != "" {
+				x += "+" + e.starttls
+			}
+			if e.ranged {
+				x += "*"
+			}
+			if e.raw != tt.in {
+				t.Errorf("parseTarget(%q): raw = %q", tt.in, e.raw)
+			}
+			s = append(s, x)
+		}
+		if err != nil || strings.Join(s, " ") != tt.want {
+			t.Errorf("parseTarget(%q, %q) = %s, %v; want %s", tt.in, tt.ports, strings.Join(s, " "), err, tt.want)
 		}
 	}
-	for _, bad := range []string{"ftp://example.com", "example.com:http", "://"} {
-		if _, err := parseTarget(bad); err == nil {
+	for _, in := range []string{"10.1.0.0/16", "2001:db8::/112"} {
+		if got, err := parseTarget(in, nil); err != nil || len(got) != 65536 {
+			t.Errorf("parseTarget(%q) = %d endpoints, %v; want 65536", in, len(got), err)
+		}
+	}
+	for _, bad := range []string{"gopher://example.com", "example.com:http", "://", "10.0.0.0/15", "2001:db8::/111"} {
+		if _, err := parseTarget(bad, nil); err == nil {
 			t.Errorf("parseTarget(%q) succeeded, want error", bad)
+		}
+	}
+
+	if got, err := parsePorts("443, 8443,0022"); err != nil || !slices.Equal(got, []string{"443", "8443", "22"}) {
+		t.Errorf("parsePorts = %q, %v", got, err)
+	}
+	for _, bad := range []string{"0", "65536", "https", "443,"} {
+		if _, err := parsePorts(bad); err == nil {
+			t.Errorf("parsePorts(%q) succeeded, want error", bad)
 		}
 	}
 }
@@ -250,6 +314,64 @@ func TestSSH(t *testing.T) {
 	}
 }
 
+func TestStartTLS(t *testing.T) {
+	nist := policies["nist"]
+	for proto, script := range map[string][]string{
+		"smtp": {"220-mx.test ESMTP\r\n220 ready\r\n", "EHLO pqready.invalid\r\n", "250-mx.test\r\n250 STARTTLS\r\n", "STARTTLS\r\n", "220 go ahead\r\n"},
+		"imap": {"* OK ready\r\n", "a1 STARTTLS\r\n", "* CAPABILITY IMAP4rev1\r\na1 OK begin TLS\r\n"},
+		"pop3": {"+OK ready\r\n", "STLS\r\n", "+OK begin TLS\r\n"},
+		"ftp":  {"220-welcome\r\nno code on this line\r\n220 ready\r\n", "AUTH TLS\r\n", "234 begin TLS\r\n"},
+		// ExtendedRequest for StartTLS; success answered with long-form lengths, as OpenLDAP writes them.
+		"ldap": {"", "\x30\x1d\x02\x01\x01\x77\x18\x80\x16" + "1.3.6.1.4.1.1466.20037",
+			"\x30\x84\x00\x00\x00\x10\x02\x01\x01\x78\x84\x00\x00\x00\x07\x0a\x01\x00\x04\x00\x04\x00"},
+		"postgres": {"", "\x00\x00\x00\x08\x04\xd2\x16\x2f", "S"},
+	} {
+		t.Run(proto, func(t *testing.T) {
+			r := scanAddr(t, serveStartTLS(t, script), proto, nist)
+			if r.Err != "" {
+				t.Fatalf("scan error: %s", r.Err)
+			}
+			if !slices.Equal(r.PQGroups, []string{"X25519MLKEM768"}) || slices.Contains(ids(r), "probe-inconclusive") {
+				t.Errorf("PQGroups = %v, findings %v, unknown %v", r.PQGroups, ids(r), r.Unknown)
+			}
+			var text bytes.Buffer
+			printText(&text, []*Result{r}, nist, time.Now())
+			if want := r.Addr + " (" + proto + " STARTTLS)  TLS 1.3"; !strings.Contains(text.String(), want) {
+				t.Errorf("text report lacks %q:\n%s", want, text.String())
+			}
+		})
+	}
+
+	t.Run("smtp without STARTTLS", func(t *testing.T) {
+		r := scanAddr(t, serveStartTLS(t, []string{"220 mx.test\r\n", "EHLO pqready.invalid\r\n", "250-mx.test\r\n250 SIZE 1000\r\n"}), "smtp", nist)
+		if !strings.Contains(r.Err, "does not offer STARTTLS") || !strings.Contains(r.Err, "250 SIZE 1000") {
+			t.Errorf("Err = %q, want it to say STARTTLS is not offered and quote the EHLO answer", r.Err)
+		}
+	})
+}
+
+func TestRange(t *testing.T) {
+	old := connectTimeout
+	connectTimeout = 200 * time.Millisecond // macOS lets connects to unassigned loopback addresses time out
+	t.Cleanup(func() { connectTimeout = old })
+	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	addr := serveTLS(t, &tls.Config{Certificates: []tls.Certificate{selfSigned(t, ec, time.Now().Add(time.Hour))}})
+	_, port, _ := net.SplitHostPort(addr)
+
+	targets, err := parseTarget("127.0.0.1/30", []string{port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, silent, ranged := scanAll(targets, 2*time.Second, 8, policies["nist"])
+	var got []string
+	for _, r := range results {
+		got = append(got, r.Addr+" "+r.Err)
+	}
+	if !slices.Equal(got, []string{addr + " "}) || silent != 3 || ranged != 4 {
+		t.Errorf("results %q, %d of %d silent; want only %s, 3 of 4 silent", got, silent, ranged, addr)
+	}
+}
+
 func TestCNSA2(t *testing.T) {
 	r := func() *Result {
 		return &Result{Protocol: "tls", Version: "TLS 1.3", Group: "X25519MLKEM768", PQGroups: []string{"X25519MLKEM768"},
@@ -329,10 +451,13 @@ func TestReports(t *testing.T) {
 	}
 }
 
-func scanAddr(t *testing.T, addr, proto string, p Policy) *Result {
+func scanAddr(t *testing.T, addr, scheme string, p Policy) *Result {
 	t.Helper()
-	host, port, _ := net.SplitHostPort(addr)
-	r := scan(target{raw: addr, host: host, port: port, proto: proto}, 2*time.Second)
+	ts, err := parseTarget(scheme+"://"+addr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := scan(ts[0], 2*time.Second)
 	assess(r, p)
 	return r
 }
@@ -370,6 +495,43 @@ func serveTLS(t *testing.T, cfg *tls.Config) string {
 				return
 			}
 			go func() { c.(*tls.Conn).Handshake(); c.Close() }()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// serveStartTLS plays script on each connection, alternately what the server
+// sends and what it expects to read, then a TLS handshake that offers ML-KEM.
+func serveStartTLS(t *testing.T, script []string) string {
+	t.Helper()
+	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	cfg := &tls.Config{Certificates: []tls.Certificate{selfSigned(t, ec, time.Now().Add(time.Hour))},
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519}}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				for i, s := range script {
+					if i%2 == 0 {
+						io.WriteString(c, s)
+						continue
+					}
+					got := make([]byte, len(s))
+					if _, err := io.ReadFull(c, got); err != nil || string(got) != s {
+						return
+					}
+				}
+				tls.Server(c, cfg).Handshake()
+			}()
 		}
 	}()
 	return ln.Addr().String()

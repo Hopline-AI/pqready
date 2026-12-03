@@ -74,7 +74,13 @@ type Cert struct {
 	NotBefore, NotAfter                    time.Time
 }
 
-type target struct{ raw, host, port, proto, starttls string }
+type target struct {
+	raw, host, port, proto, starttls string
+	ranged                           bool // expanded from a CIDR range
+}
+
+// connectTimeout bounds the TCP connect alone (-connect-timeout), so silent addresses in a range fail fast.
+var connectTimeout = 2 * time.Second
 
 func scan(t target, timeout time.Duration) *Result {
 	r := &Result{Target: t.raw, Addr: net.JoinHostPort(t.host, t.port), Protocol: t.proto, StartTLS: t.starttls}
@@ -161,7 +167,7 @@ func handshake(r *Result, sni string, timeout time.Duration, cfg *tls.Config) (*
 // dial connects to the endpoint and, for STARTTLS services, runs the plaintext
 // exchange up to the point where the TLS handshake begins. Every TLS probe uses it.
 func dial(ctx context.Context, r *Result) (net.Conn, error) {
-	var d net.Dialer
+	d := net.Dialer{Timeout: connectTimeout}
 	c, err := d.DialContext(ctx, "tcp", r.Addr)
 	if err != nil {
 		return nil, err
@@ -209,7 +215,7 @@ func describe(c *x509.Certificate) Cert {
 }
 
 func scanSSH(r *Result, timeout time.Duration) {
-	c, err := net.DialTimeout("tcp", r.Addr, timeout)
+	c, err := net.DialTimeout("tcp", r.Addr, min(timeout, connectTimeout))
 	if err != nil {
 		r.Err = "unreachable: " + err.Error()
 		return

@@ -2,10 +2,8 @@
 package main
 
 import (
-	"bufio"
 	"flag"
 	"fmt"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -78,8 +76,10 @@ func (o *outputs) emit(results []*Result, p Policy, at time.Time) {
 func runScan(args []string) {
 	fs := flag.NewFlagSet("pqready", flag.ExitOnError)
 	file := fs.String("f", "", "read targets from `file`, one per line (# starts a comment)")
+	portList := fs.String("p", "", "comma-separated `ports` to scan on targets given without one")
 	timeout := fs.Duration("timeout", 5*time.Second, "per-connection timeout")
-	workers := fs.Int("workers", 8, "endpoints scanned in parallel")
+	fs.DurationVar(&connectTimeout, "connect-timeout", connectTimeout, "TCP connect timeout")
+	workers := fs.Int("workers", 32, "endpoints scanned in parallel")
 	o := outputFlags(fs)
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, `pqready %s: find quantum-vulnerable cryptography.
@@ -89,8 +89,11 @@ Usage:
   pqready local [flags] path...       inventory certificates, keys and crypto settings on disk
   pqready diff old.json new.json      show what changed between two scans
 
-A target is host, host:port, [ipv6]:port, ssh://host[:port] or https://host[:port].
-Plain targets are TLS on 443; port 22 means SSH. Nothing is sent anywhere except the targets.
+A target is host, host:port, [ipv6]:port or a CIDR range (IPv4 up to /16, IPv6 up to /112),
+optionally with a scheme: ssh, https, smtps, imaps, pop3s, ftps, ldaps, or for STARTTLS smtp,
+imap, pop3, ftp, ldap, postgres. Without a scheme the port decides: 22 SSH; 25 and 587 SMTP,
+143 IMAP, 110 POP3, 21 FTP, 389 LDAP and 5432 PostgreSQL with STARTTLS; any other port TLS.
+The default port is 443 (22 for ssh://). Nothing is sent anywhere except the targets.
 
 `, version)
 		fs.PrintDefaults()
@@ -110,77 +113,54 @@ Plain targets are TLS on 443; port 22 means SSH. Nothing is sent anywhere except
 		fs.Usage()
 		os.Exit(2)
 	}
+	ports, err := parsePorts(*portList)
+	if err != nil {
+		fail("-p: %v", err)
+	}
 	var targets []target
 	for _, a := range args {
-		t, err := parseTarget(a)
+		t, err := parseTarget(a, ports)
 		if err != nil {
 			fail("bad target %q: %v", a, err)
 		}
-		targets = append(targets, t)
+		targets = append(targets, t...)
 	}
 
 	fmt.Fprintf(os.Stderr, "pqready %s: scanning %d endpoints. Scan only systems you own or are authorised to test.\n\n", version, len(targets))
 	at := time.Now().UTC()
-	results := make([]*Result, len(targets))
-	sem := make(chan struct{}, max(*workers, 1))
-	var wg sync.WaitGroup
-	for i, t := range targets {
-		wg.Go(func() {
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			results[i] = scan(t, *timeout)
-			assess(results[i], p)
-		})
+	results, silent, ranged := scanAll(targets, *timeout, *workers, p)
+	if ranged > 0 {
+		fmt.Fprintf(os.Stderr, "%d of %d range addresses had no listener on the scanned ports\n\n", silent, ranged)
 	}
-	wg.Wait()
 	o.emit(results, p, at)
 }
 
-func parseTarget(s string) (target, error) {
-	raw, explicit := s, strings.Contains(s, "://")
-	if !explicit {
-		s = "tls://" + s
+// scanAll scans targets in parallel. Range addresses with no listener are left
+// out of the results; it also returns how many there were, of how many in all.
+func scanAll(targets []target, timeout time.Duration, workers int, p Policy) (results []*Result, silent, ranged int) {
+	all := make([]*Result, len(targets))
+	sem := make(chan struct{}, max(workers, 1))
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		sem <- struct{}{} // before starting the goroutine, so a /16 does not start 65536 of them
+		wg.Go(func() {
+			defer func() { <-sem }()
+			all[i] = scan(t, timeout)
+			assess(all[i], p)
+		})
 	}
-	u, err := url.Parse(s)
-	if err != nil {
-		return target{}, err
-	}
-	t := target{raw: raw, host: u.Hostname(), port: u.Port()}
-	switch u.Scheme {
-	case "ssh":
-		t.proto = "ssh"
-	case "tls", "https":
-		t.proto = "tls"
-	default:
-		return target{}, fmt.Errorf("unsupported scheme %q", u.Scheme)
-	}
-	if t.port == "" {
-		t.port = map[string]string{"ssh": "22", "tls": "443"}[t.proto]
-	}
-	if !explicit && t.port == "22" {
-		t.proto = "ssh"
-	}
-	if t.host == "" {
-		return target{}, fmt.Errorf("no host")
-	}
-	return t, nil
-}
-
-func readLines(path string) ([]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var out []string
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line, _, _ := strings.Cut(sc.Text(), "#")
-		if line = strings.TrimSpace(line); line != "" {
-			out = append(out, line)
+	wg.Wait()
+	for i, r := range all {
+		if targets[i].ranged {
+			ranged++
+			if strings.HasPrefix(r.Err, "unreachable") {
+				silent++
+				continue
+			}
 		}
+		results = append(results, r)
 	}
-	return out, sc.Err()
+	return results, silent, ranged
 }
 
 func writeFile(path string, write func(*os.File) error) {

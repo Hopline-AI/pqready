@@ -56,12 +56,16 @@ func summarise(results []*Result) summary {
 func printText(w io.Writer, results []*Result, p Policy, at time.Time) {
 	fmt.Fprintf(w, "Policy %s · %s\n\n", p.Name, at.Format("2006-01-02 15:04 MST"))
 	for _, r := range results {
+		addr := r.Addr
+		if r.StartTLS != "" {
+			addr += " (" + r.StartTLS + " STARTTLS)"
+		}
 		if r.Err != "" {
-			fmt.Fprintf(w, "%s  ERROR %s\n\n", r.Addr, r.Err)
+			fmt.Fprintf(w, "%s  ERROR %s\n\n", addr, r.Err)
 			continue
 		}
 		if r.Protocol == "tls" {
-			fmt.Fprintf(w, "%s  %s · %s · %s\n", r.Addr, r.Version, cmp.Or(r.Group, "RSA key transport"), r.Cipher)
+			fmt.Fprintf(w, "%s  %s · %s · %s\n", addr, r.Version, cmp.Or(r.Group, "RSA key transport"), r.Cipher)
 		} else {
 			fmt.Fprintf(w, "%s  SSH · %s\n", r.Addr, r.Banner)
 		}
