@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Post-quantum readiness scan · {{.At}}</title>
+<style>
+  :root { --ink: #16181d; --muted: #5b6170; --line: #e3e5ea; --bg: #fbfbfc;
+          --high: #b42318; --medium: #b54708; --unknown: #475467; --low: #2e6b4f; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 48px 24px 64px; }
+  h1 { font-size: 28px; margin: 4px 0 6px; letter-spacing: -0.01em; }
+  h2 { font-size: 17px; margin: 40px 0 12px; }
+  .eyebrow, .meta { color: var(--muted); margin: 0; font-size: 13px; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 28px; }
+  .stat { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+  .stat b { display: block; font-size: 26px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 13px; }
+  .scope { background: #fff; border: 1px solid var(--line); border-left: 4px solid var(--medium);
+           border-radius: 10px; padding: 14px 18px; margin-top: 28px; }
+  .scope p { margin: 6px 0; }
+  article { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 14px;
+            break-inside: avoid; }
+  article h3 { margin: 0 0 10px; font: 600 15px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .tag { font: 500 12px/1 ui-sans-serif, system-ui, sans-serif; color: var(--muted); border: 1px solid var(--line);
+         border-radius: 999px; padding: 3px 8px; margin-left: 8px; vertical-align: 2px; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0 0 12px; font-size: 14px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  ul { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--line); }
+  li { display: grid; grid-template-columns: 84px 1fr; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+  li:last-child { border-bottom: 0; }
+  .sev { font: 700 11px/1.9 ui-sans-serif, system-ui, sans-serif; letter-spacing: 0.04em; }
+  .high { color: var(--high); } .medium { color: var(--medium); } .unknown { color: var(--unknown); } .low { color: var(--low); }
+  .id { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); display: block; }
+  .ok { color: var(--low); font-weight: 600; } .no { color: var(--high); font-weight: 600; }
+  .err { color: var(--high); }
+  footer { margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+  footer a { color: var(--ink); }
+  @media (max-width: 640px) { .stats { grid-template-columns: 1fr; } li { grid-template-columns: 1fr; gap: 2px; } }
+  @media print { body { background: #fff; } main { padding: 0; } .stat, article, .scope { border-color: #ccc; } }
+</style>
+</head>
+<body>
+<main>
+  <p class="eyebrow">pqready {{.Version}}</p>
+  <h1>Post-quantum readiness scan</h1>
+  <p class="meta">{{.At}} · policy <code>{{.Policy.Name}}</code> · {{.Summary.Endpoints}} endpoints</p>
+
+  <div class="stats">
+    <div class="stat"><b>{{.Summary.Scanned}} / {{.Summary.Endpoints}}</b><span>endpoints reached</span></div>
+    <div class="stat"><b>{{.Summary.Ready}} / {{.Summary.Scanned}}</b><span>meet the {{.Policy.Name}} key-exchange policy</span></div>
+    <div class="stat"><b>{{.Summary.High}}</b><span>high-severity findings</span></div>
+  </div>
+
+  <div class="scope">
+    <p><strong>What this scan does not cover.</strong> It saw only the server side of the TLS and SSH endpoints listed below, as they answered on {{.At}}.</p>
+    <p>It cannot see outbound connections from your applications, the clients that connect to these servers, traffic behind TLS termination (load balancers, CDNs), STARTTLS services, VPNs and IPsec, source code, keystores, HSMs, or firmware and code signing. A clean result here does not mean the organisation is quantum-safe.</p>
+  </div>
+
+  <h2>Endpoints</h2>
+  {{range .Results}}
+  <article>
+    <h3>{{.Addr}}{{if .Err}}<span class="tag">not scanned</span>{{else if eq .Protocol "tls"}}<span class="tag">{{.Version}}</span>{{else}}<span class="tag">SSH</span>{{end}}</h3>
+    {{if .Err}}
+    <p class="err">{{.Err}}</p>
+    {{else}}
+    <dl>
+      <dt>Post-quantum key exchange</dt>
+      <dd>{{with pq .}}<span class="ok">{{join . ", "}}</span>{{else}}<span class="no">none</span>{{end}}</dd>
+      {{if eq .Protocol "tls"}}
+      <dt>Negotiated</dt><dd><code>{{or .Group "RSA key transport"}}</code> · <code>{{.Cipher}}</code></dd>
+      {{range .Certs}}<dt>Certificate</dt><dd>{{.Subject}} · <code>{{.Key}}</code> · <code>{{.Sig}}</code> · until {{date .NotAfter}}</dd>{{end}}
+      {{else}}
+      <dt>Server</dt><dd><code>{{.Banner}}</code></dd>
+      <dt>Key exchange</dt><dd><code>{{join .Kex ", "}}</code></dd>
+      <dt>Host keys</dt><dd><code>{{join .HostKeys ", "}}</code></dd>
+      {{end}}
+    </dl>
+    {{with .Findings}}
+    <ul>
+      {{range .}}<li><span class="sev {{lower .Severity}}">{{.Severity}}</span><span>{{.Detail}}<span class="id">{{.ID}}</span></span></li>{{end}}
+    </ul>
+    {{end}}
+    {{end}}
+  </article>
+  {{end}}
+
+  <footer>
+    <p>Need help turning this into a full cryptographic inventory and migration plan? Send this report to <a href="mailto:contact@hopline.co">contact@hopline.co</a>.</p>
+    <p>Generated offline by pqready {{.Version}}. Nothing was sent anywhere except the scanned endpoints.</p>
+  </footer>
+</main>
+</body>
+</html>
