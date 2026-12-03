@@ -103,6 +103,7 @@ func legacyTLS(r *Result, host string, timeout time.Duration) {
 // ServerHello chose, zeros if the server answered with an alert, or an error for
 // anything else (timeout, reset, a reply that is not TLS).
 func clientHello(r *Result, host string, timeout time.Duration, vers uint16, suites []uint16) (uint16, uint16, error) {
+	paced()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	c, err := dial(ctx, r)

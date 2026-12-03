@@ -148,7 +148,19 @@ func scanTLS(r *Result, host string, timeout time.Duration) {
 	legacyTLS(r, host, timeout)
 }
 
+// pace, when set by -rate, releases one new connection per tick across all targets.
+var pace <-chan time.Time
+
+// paced waits for the next connection slot. Probes call it before starting their
+// timeout, so waiting for a slot never turns into a timeout.
+func paced() {
+	if pace != nil {
+		<-pace
+	}
+}
+
 func handshake(r *Result, sni string, timeout time.Duration, cfg *tls.Config) (*tls.ConnectionState, error) {
+	paced()
 	cfg.ServerName = sni
 	cfg.InsecureSkipVerify = true // an inventory records whatever the server presents; it does not trust it
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -241,6 +253,7 @@ func keyAlg(pub any) (string, int) {
 }
 
 func scanSSH(r *Result, timeout time.Duration) {
+	paced()
 	c, err := net.DialTimeout("tcp", r.Addr, min(timeout, connectTimeout))
 	if err != nil {
 		r.Err = "unreachable: " + err.Error()

@@ -4,6 +4,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -80,6 +81,8 @@ func runScan(args []string) {
 	timeout := fs.Duration("timeout", 5*time.Second, "per-connection timeout")
 	fs.DurationVar(&connectTimeout, "connect-timeout", connectTimeout, "TCP connect timeout")
 	workers := fs.Int("workers", 32, "endpoints scanned in parallel")
+	rate := fs.Float64("rate", 0, "at most `n` new connections per second across all targets (0: no limit)")
+	dryRun := fs.Bool("dry-run", false, "list the endpoints that would be scanned, then exit without connecting")
 	o := outputFlags(fs)
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, `pqready %s: find quantum-vulnerable cryptography.
@@ -126,6 +129,16 @@ The default port is 443 (22 for ssh://). Nothing is sent anywhere except the tar
 		targets = append(targets, t...)
 	}
 
+	if *dryRun {
+		for _, t := range targets {
+			fmt.Println(dryRunLine(t))
+		}
+		fmt.Fprintf(os.Stderr, "%d endpoints; nothing was sent\n", len(targets))
+		return
+	}
+	if *rate > 0 {
+		pace = time.Tick(time.Duration(float64(time.Second) / *rate))
+	}
 	fmt.Fprintf(os.Stderr, "pqready %s: scanning %d endpoints. Scan only systems you own or are authorised to test.\n\n", version, len(targets))
 	at := time.Now().UTC()
 	results, silent, ranged := scanAll(targets, *timeout, *workers, p)
@@ -161,6 +174,14 @@ func scanAll(targets []target, timeout time.Duration, workers int, p Policy) (re
 		results = append(results, r)
 	}
 	return results, silent, ranged
+}
+
+func dryRunLine(t target) string {
+	s := net.JoinHostPort(t.host, t.port) + "  " + t.proto
+	if t.starttls != "" {
+		s += " (" + t.starttls + " STARTTLS)"
+	}
+	return s
 }
 
 func writeFile(path string, write func(*os.File) error) {
