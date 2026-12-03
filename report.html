@@ -85,10 +85,12 @@
     </dl>
     {{else}}
     <dl>
+      {{with .IP}}<dt>Address</dt><dd><code>{{.}}</code></dd>{{end}}
+      {{with .StartTLS}}<dt>STARTTLS</dt><dd>{{.}}</dd>{{end}}
       <dt>Post-quantum key exchange</dt>
       <dd>{{with pq .}}<span class="ok">{{join . ", "}}</span>{{else}}<span class="no">none</span>{{end}}</dd>
       {{if eq .Protocol "tls"}}
-      <dt>Negotiated</dt><dd><code>{{or .Group "RSA key transport"}}</code> · <code>{{.Cipher}}</code></dd>
+      <dt>Negotiated</dt><dd><code>{{kex .}}</code> · <code>{{.Cipher}}</code></dd>
       {{range .Certs}}<dt>Certificate</dt><dd>{{.Subject}} · <code>{{.Key}}</code> · <code>{{.Sig}}</code> · until {{date .NotAfter}}</dd>{{end}}
       {{else}}
       <dt>Server</dt><dd><code>{{.Banner}}</code></dd>

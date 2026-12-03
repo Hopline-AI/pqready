@@ -124,6 +124,7 @@ var reportTmpl = template.Must(template.New("report").Funcs(template.FuncMap{
 	"join":       strings.Join,
 	"lower":      strings.ToLower,
 	"pq":         pqOffered,
+	"kex":        kexName,
 	"contents":   contents,
 	"truststore": isTrustStore,
 	"date":       func(t time.Time) string { return t.Format("2006-01-02") },
@@ -301,7 +302,14 @@ func writeCBOM(w io.Writer, results []*Result, p Policy, at time.Time) error {
 		if len(refs) > 0 {
 			pp.CryptoRefArray = &refs
 		}
-		props = append([]cdx.Property{{Name: "pqready:endpoint", Value: r.Addr}}, props...)
+		head := []cdx.Property{{Name: "pqready:endpoint", Value: r.Addr}}
+		if r.IP != "" {
+			head = append(head, cdx.Property{Name: "pqready:ip", Value: r.IP})
+		}
+		if r.StartTLS != "" {
+			head = append(head, cdx.Property{Name: "pqready:starttls", Value: r.StartTLS})
+		}
+		props = append(head, props...)
 		asset("crypto/protocol/"+r.Protocol+"/"+r.Addr, strings.ToUpper(r.Protocol)+" "+r.Addr,
 			cdx.CryptoProperties{AssetType: cdx.CryptoAssetTypeProtocol, ProtocolProperties: pp}, props)
 	}
