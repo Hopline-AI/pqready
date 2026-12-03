@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/mldsa"
@@ -34,7 +35,7 @@ type Result struct {
 	// TLS
 	Version, Cipher, Group string   // what a modern client negotiated
 	PQGroups               []string // post-quantum groups the server accepted when offered alone
-	Unknown                []string // probes that ended without a clear yes or no
+	Unknown                []string // probes that ended without a clear yes or no; for files, parts not inspected
 	PQHelloDropped         bool     // a client offering ML-KEM failed where a classical one connected
 	Certs                  []Cert
 	PublicChain            bool // the chain verifies against the system's public roots
@@ -57,7 +58,7 @@ type Result struct {
 
 // Key describes key material found on disk. Never the key itself.
 type Key struct {
-	Kind      string // private, public, ssh-private, ssh-public, ssh-host
+	Kind      string // private, public, ssh-private, ssh-public
 	Alg       string // RSA-2048, ECDSA-P-256, Ed25519, ML-DSA-65, ...
 	Bits      int
 	Encrypted bool
@@ -216,21 +217,27 @@ func describe(c *x509.Certificate) Cert {
 		Subject: c.Subject.String(), Issuer: c.Issuer.String(), Sig: c.SignatureAlgorithm.String(),
 		Fingerprint: hex.EncodeToString(sum[:]), NotBefore: c.NotBefore, NotAfter: c.NotAfter,
 	}
-	switch k := c.PublicKey.(type) {
-	case *rsa.PublicKey:
-		out.Bits = k.N.BitLen()
-		out.Key = fmt.Sprintf("RSA-%d", out.Bits)
-	case *ecdsa.PublicKey:
-		out.Bits = k.Curve.Params().BitSize
-		out.Key = "ECDSA-" + k.Curve.Params().Name
-	case ed25519.PublicKey:
-		out.Bits, out.Key = 256, "Ed25519"
-	case *mldsa.PublicKey:
-		out.Key = k.Parameters().String()
-	default:
+	if out.Key, out.Bits = keyAlg(c.PublicKey); out.Key == "" {
 		out.Key = c.PublicKeyAlgorithm.String()
 	}
 	return out
+}
+
+// keyAlg names a public key's algorithm and size: RSA-2048, ECDSA-P-256, Ed25519, ML-DSA-65.
+func keyAlg(pub any) (string, int) {
+	switch k := pub.(type) {
+	case *rsa.PublicKey:
+		return fmt.Sprintf("RSA-%d", k.N.BitLen()), k.N.BitLen()
+	case *ecdsa.PublicKey:
+		return "ECDSA-" + k.Curve.Params().Name, k.Curve.Params().BitSize
+	case ed25519.PublicKey:
+		return "Ed25519", 256
+	case *mldsa.PublicKey:
+		return k.Parameters().String(), 0
+	case *ecdh.PublicKey:
+		return fmt.Sprint(k.Curve()), 0
+	}
+	return "", 0
 }
 
 func scanSSH(r *Result, timeout time.Duration) {

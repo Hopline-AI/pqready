@@ -48,25 +48,41 @@
 <main>
   <p class="eyebrow">pqready {{.Version}}</p>
   <h1>Post-quantum readiness scan</h1>
-  <p class="meta">{{.At}} · policy <code>{{.Policy.Name}}</code> · {{.Summary.Endpoints}} endpoints</p>
+  <p class="meta">{{.At}} · policy <code>{{.Policy.Name}}</code> · {{.Summary.Endpoints}} {{if .Local}}files{{else}}endpoints{{end}}</p>
 
   <div class="stats">
+    {{if .Local}}
+    <div class="stat"><b>{{.Summary.Endpoints}}</b><span>files with cryptography</span></div>
+    <div class="stat"><b>{{.Summary.Pinned}}</b><span>pin classical key exchange</span></div>
+    {{else}}
     <div class="stat"><b>{{.Summary.Scanned}} / {{.Summary.Endpoints}}</b><span>endpoints reached</span></div>
     <div class="stat"><b>{{.Summary.Ready}} / {{.Summary.Scanned}}</b><span>meet the {{.Policy.Name}} key-exchange policy</span></div>
+    {{end}}
     <div class="stat"><b>{{.Summary.High}}</b><span>high-severity findings</span></div>
   </div>
 
   <div class="scope">
+    {{if .Local}}
+    <p><strong>What this scan does not cover.</strong> It read only the files listed below, as they were on {{.At}}.</p>
+    <p>It cannot see keys in HSMs, cloud KMS or secrets managers, the contents of password-protected keystores, what running services actually negotiate (scan the endpoints for that), clients, source code, or firmware and code signing. A clean result here does not mean the organisation is quantum-safe.</p>
+    {{else}}
     <p><strong>What this scan does not cover.</strong> It saw only the server side of the TLS and SSH endpoints listed below, as they answered on {{.At}}.</p>
     <p>It cannot see outbound connections from your applications, the clients that connect to these servers, traffic behind TLS termination (load balancers, CDNs), STARTTLS services, VPNs and IPsec, source code, keystores, HSMs, or firmware and code signing. A clean result here does not mean the organisation is quantum-safe.</p>
+    {{end}}
   </div>
 
-  <h2>Endpoints</h2>
+  <h2>{{if .Local}}Files{{else}}Endpoints{{end}}</h2>
   {{range .Results}}
   <article>
-    <h3>{{.Addr}}{{if .Err}}<span class="tag">not scanned</span>{{else if eq .Protocol "tls"}}<span class="tag">{{.Version}}</span>{{else}}<span class="tag">SSH</span>{{end}}</h3>
+    <h3>{{.Addr}}{{if .Err}}<span class="tag">not scanned</span>{{else if eq .Protocol "file"}}<span class="tag">{{or (join (contents .) " · ") "file"}}</span>{{else if eq .Protocol "tls"}}<span class="tag">{{.Version}}</span>{{else}}<span class="tag">SSH</span>{{end}}</h3>
     {{if .Err}}
     <p class="err">{{.Err}}</p>
+    {{else if eq .Protocol "file"}}
+    <dl>
+      {{if not (truststore .)}}{{range .Certs}}<dt>Certificate</dt><dd>{{.Subject}} · <code>{{.Key}}</code> · <code>{{.Sig}}</code> · until {{date .NotAfter}}</dd>{{end}}{{end}}
+      {{range .Keys}}<dt>Key</dt><dd><code>{{or .Alg "unknown algorithm"}}</code> · {{.Kind}}{{if .Encrypted}} · encrypted{{end}}</dd>{{end}}
+      {{range .Settings}}<dt>Line {{.Line}}</dt><dd><code>{{.Name}} {{.Value}}</code></dd>{{end}}
+    </dl>
     {{else}}
     <dl>
       <dt>Post-quantum key exchange</dt>
@@ -80,18 +96,18 @@
       <dt>Host keys</dt><dd><code>{{join .HostKeys ", "}}</code></dd>
       {{end}}
     </dl>
+    {{end}}
     {{with .Findings}}
     <ul>
       {{range .}}<li><span class="sev {{lower .Severity}}">{{.Severity}}</span><span>{{.Detail}}<span class="id">{{.ID}}</span></span></li>{{end}}
     </ul>
-    {{end}}
     {{end}}
   </article>
   {{end}}
 
   <footer>
     <p>Need help turning this into a full cryptographic inventory and migration plan? Send this report to <a href="mailto:contact@hopline.co">contact@hopline.co</a>.</p>
-    <p>Generated offline by pqready {{.Version}}. Nothing was sent anywhere except the scanned endpoints.</p>
+    <p>Generated offline by pqready {{.Version}}. Nothing was sent anywhere{{if not .Local}} except the scanned endpoints{{end}}.</p>
   </footer>
 </main>
 </body>

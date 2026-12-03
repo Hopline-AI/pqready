@@ -61,6 +61,14 @@ func assess(r *Result, p Policy) {
 	if r.Err != "" {
 		return
 	}
+	judgeCert := func(c Cert, sunset bool) {
+		if (strings.HasPrefix(c.Key, "RSA-") && c.Bits < 2048) || strings.Contains(c.Sig, "SHA1") || strings.Contains(c.Sig, "MD5") {
+			add(high, "weak-certificate", "%s uses %s with %s, which is weak even against classical attacks.", c.Subject, c.Key, c.Sig)
+		}
+		if sunset && !strings.HasPrefix(c.Key, "ML-DSA") && c.NotAfter.After(p.Sunset) {
+			add(medium, "long-lived-classical-cert", "%s (%s) is valid until %s, past %s.", c.Subject, c.Key, c.NotAfter.Format("2006-01-02"), p.SunsetSource)
+		}
+	}
 	switch r.Protocol {
 	case "tls":
 		kexFinding(add, r.PQGroups, p.TLSKex, p.Name, kexName(r))
@@ -92,13 +100,8 @@ func assess(r *Result, p Policy) {
 			add(medium, "symmetric-below-policy", "Negotiated %s; CNSA 2.0 requires AES-256.", r.Cipher)
 		}
 		for i, c := range r.Certs {
-			if (strings.HasPrefix(c.Key, "RSA-") && c.Bits < 2048) || strings.Contains(c.Sig, "SHA1") || strings.Contains(c.Sig, "MD5") {
-				add(high, "weak-certificate", "%s uses %s with %s, which is weak even against classical attacks.", c.Subject, c.Key, c.Sig)
-			}
 			// A public CA's own certificates follow that CA's migration, not the customer's.
-			if !strings.HasPrefix(c.Key, "ML-DSA") && c.NotAfter.After(p.Sunset) && (i == 0 || !r.PublicChain) {
-				add(medium, "long-lived-classical-cert", "%s (%s) is valid until %s, past %s.", c.Subject, c.Key, c.NotAfter.Format("2006-01-02"), p.SunsetSource)
-			}
+			judgeCert(c, i == 0 || !r.PublicChain)
 		}
 		if len(r.Certs) > 0 && !strings.HasPrefix(r.Certs[0].Key, "ML-DSA") {
 			add(low, "classical-auth", "Authenticates with a classical %s certificate. Expected today; fix key exchange first, then plan ML-DSA certificates.", r.Certs[0].Key)
@@ -141,6 +144,57 @@ func assess(r *Result, p Policy) {
 		if len(r.HostKeys) > 0 && !slices.ContainsFunc(r.HostKeys, func(k string) bool { return strings.Contains(k, "mldsa") }) {
 			add(low, "classical-auth", "Host keys are classical (%s). Expected today; fix key exchange first.", strings.Join(r.HostKeys, ", "))
 		}
+
+	case "file":
+		if isTrustStore(r) {
+			pq, late := 0, 0
+			for _, c := range r.Certs {
+				if strings.HasPrefix(c.Key, "ML-DSA") {
+					pq++
+				}
+				if c.NotAfter.After(p.Sunset) {
+					late++
+				}
+			}
+			add(low, "trust-store", "Trust store of %d certificates: %d ML-DSA, %d valid past %s. Roots follow their CAs' migration, so they are listed in the CBOM, not judged one by one.", len(r.Certs), pq, late, p.SunsetSource)
+		} else {
+			var classical []string
+			for _, c := range r.Certs {
+				judgeCert(c, true)
+				if !strings.HasPrefix(c.Key, "ML-DSA") && !slices.Contains(classical, c.Key) {
+					classical = append(classical, c.Key)
+				}
+			}
+			if len(classical) > 0 {
+				add(low, "classical-auth", "Holds classical %s certificates. Expected today; fix key exchange first, then plan ML-DSA certificates.", strings.Join(classical, ", "))
+			}
+		}
+		for _, k := range r.Keys {
+			if (strings.HasPrefix(k.Alg, "RSA-") && k.Bits < 2048) || strings.HasPrefix(k.Alg, "DSA") {
+				add(high, "weak-key", "%s %s key, which is weak even against classical attacks.", k.Alg, k.Kind)
+			}
+		}
+		for _, s := range r.Settings {
+			at := fmt.Sprintf("%s on line %d", s.Name, s.Line)
+			switch strings.ToLower(s.Name) {
+			case "kexalgorithms", "groups", "curves", "ssl_ecdh_curve", "ssl_conf_command groups", "ssl_conf_command curves",
+				"sslopensslconfcmd groups", "sslopensslconfcmd curves", "ssl-default-bind-curves":
+				if pinsClassical(s.Value) {
+					pq := "X25519MLKEM768"
+					if strings.EqualFold(s.Name, "KexAlgorithms") {
+						pq = "mlkem768x25519-sha256"
+					}
+					add(high, "kex-pinned-classical", "%s pins classical key exchange (%s). Upgrading OpenSSL or OpenSSH will not turn on post-quantum key exchange while this pin stays; add %s.", at, s.Value, pq)
+				}
+			case "ssl_protocols", "sslprotocol", "ssl-min-ver", "minprotocol", "jdk.tls.disabledalgorithms":
+				if old := allowedLegacy(s); len(old) > 0 {
+					add(high, "legacy-tls", "%s allows %s.", at, strings.Join(old, ", "))
+				}
+			}
+		}
+		for _, u := range r.Unknown {
+			add(unknown, "not-inspected", "%s", u)
+		}
 	}
 	slices.SortStableFunc(r.Findings, func(a, b Finding) int { return severityRank[a.Severity] - severityRank[b.Severity] })
 }
@@ -154,6 +208,84 @@ func kexName(r *Result) string {
 		return "RSA key transport"
 	}
 	return "classical ECDHE or DHE"
+}
+
+// isTrustStore reports whether a file is a bundle of CA roots, such as /etc/ssl/cert.pem
+// or Java's cacerts. Its roots follow their CAs' migration, so they are not judged one by one.
+func isTrustStore(r *Result) bool {
+	roots := 0
+	for _, c := range r.Certs {
+		if c.Subject == c.Issuer {
+			roots++
+		}
+	}
+	return r.Protocol == "file" && roots >= 5
+}
+
+// pinsClassical reports whether a configured key-exchange or group list leaves out every
+// post-quantum option. OpenSSH's +, - and ^ forms edit the defaults, and OpenSSL's DEFAULT
+// and nginx's auto keep them, so those pin nothing.
+func pinsClassical(list string) bool {
+	if strings.IndexAny(list, "+-^") == 0 {
+		return false
+	}
+	for _, g := range strings.FieldsFunc(list, func(c rune) bool { return strings.ContainsRune(":,/ \t", c) }) {
+		g = strings.TrimLeft(g, "?*") // OpenSSL 3.5: ? skips unknown groups, * sends a key share
+		l := strings.ToLower(g)
+		if isPQ(g) || l == "default" || l == "auto" || strings.Contains(l, "mlkem") || strings.Contains(l, "kyber") || strings.Contains(l, "sntrup") {
+			return false
+		}
+	}
+	return true
+}
+
+var legacyVersions = map[string]string{"sslv2": "SSLv2", "sslv3": "SSLv3", "tlsv1": "TLSv1", "tlsv1.0": "TLSv1", "tlsv1.1": "TLSv1.1"}
+
+// allowedLegacy lists the protocol versions below TLS 1.2 that a setting allows.
+func allowedLegacy(s Setting) []string {
+	var on []string
+	v := strings.ToLower(s.Value)
+	switch strings.ToLower(s.Name) {
+	case "ssl_protocols": // nginx: the versions allowed
+		on = strings.Fields(v)
+	case "ssl-min-ver", "minprotocol": // the lowest version allowed
+		on = []string{v}
+	case "sslprotocol": // Apache: all, +v and -v edit the set; a bare version replaces it
+		set := map[string]bool{}
+		for _, t := range strings.Fields(v) {
+			op, name := t[0], strings.TrimLeft(t, "+-")
+			if op != '+' && op != '-' {
+				clear(set)
+			}
+			names := []string{name}
+			if name == "all" {
+				names = []string{"tlsv1", "tlsv1.1", "tlsv1.2", "tlsv1.3"}
+			}
+			for _, n := range names {
+				set[n] = op != '-'
+			}
+		}
+		for n, ok := range set {
+			if ok {
+				on = append(on, n)
+			}
+		}
+	case "jdk.tls.disabledalgorithms": // Java: versions left off the list are allowed
+		off := strings.Split(v, ",")
+		for _, n := range []string{"sslv3", "tlsv1", "tlsv1.1"} {
+			if !slices.ContainsFunc(off, func(o string) bool { return strings.TrimSpace(o) == n }) {
+				on = append(on, n)
+			}
+		}
+	}
+	var old []string
+	for _, n := range on {
+		if l, ok := legacyVersions[n]; ok && !slices.Contains(old, l) {
+			old = append(old, l)
+		}
+	}
+	slices.Sort(old)
+	return old
 }
 
 // kexFinding flags an endpoint whose post-quantum key exchanges (pq) include none the policy accepts.

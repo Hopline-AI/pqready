@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,7 +29,7 @@ func pqOffered(r *Result) []string {
 	return pq
 }
 
-type summary struct{ Endpoints, Scanned, Ready, High int }
+type summary struct{ Endpoints, Scanned, Ready, Pinned, High int }
 
 func summarise(results []*Result) summary {
 	s := summary{Endpoints: len(results)}
@@ -37,11 +38,12 @@ func summarise(results []*Result) summary {
 			continue
 		}
 		s.Scanned++
-		ready := true
+		ready, pinned := true, false
 		for _, f := range r.Findings {
 			if f.ID == "kex-not-pq" || f.ID == "kex-below-policy" {
 				ready = false
 			}
+			pinned = pinned || f.ID == "kex-pinned-classical"
 			if f.Severity == high {
 				s.High++
 			}
@@ -49,8 +51,35 @@ func summarise(results []*Result) summary {
 		if ready {
 			s.Ready++
 		}
+		if pinned {
+			s.Pinned++
+		}
 	}
 	return s
+}
+
+// isLocal reports whether the results come from pqready local.
+func isLocal(results []*Result) bool {
+	return !slices.ContainsFunc(results, func(r *Result) bool { return r.Protocol != "file" })
+}
+
+// contents says what a file holds: "trust store", "1 certificate", "2 settings".
+func contents(r *Result) []string {
+	var out []string
+	if isTrustStore(r) {
+		out = append(out, "trust store")
+	}
+	for _, c := range []struct {
+		n    int
+		noun string
+	}{{len(r.Certs), "certificate"}, {len(r.Keys), "key"}, {len(r.Settings), "setting"}} {
+		if c.n == 1 {
+			out = append(out, "1 "+c.noun)
+		} else if c.n > 1 {
+			out = append(out, fmt.Sprintf("%d %ss", c.n, c.noun))
+		}
+	}
+	return out
 }
 
 func printText(w io.Writer, results []*Result, p Policy, at time.Time) {
@@ -64,18 +93,27 @@ func printText(w io.Writer, results []*Result, p Policy, at time.Time) {
 			fmt.Fprintf(w, "%s  ERROR %s\n\n", addr, r.Err)
 			continue
 		}
-		if r.Protocol == "tls" {
-			fmt.Fprintf(w, "%s  %s · %s · %s\n", addr, r.Version, cmp.Or(r.Group, "RSA key transport"), r.Cipher)
-		} else {
-			fmt.Fprintf(w, "%s  SSH · %s\n", r.Addr, r.Banner)
+		switch r.Protocol {
+		case "file":
+			fmt.Fprintf(w, "%s  %s\n", r.Addr, strings.Join(append([]string{"FILE"}, contents(r)...), " · "))
+		case "tls":
+			fmt.Fprintf(w, "%s  %s · %s · %s\n", addr, r.Version, kexName(r), r.Cipher)
+		default:
+			fmt.Fprintf(w, "%s  SSH · %s\n", addr, r.Banner)
 		}
-		fmt.Fprintf(w, "  post-quantum key exchange: %s\n", cmp.Or(strings.Join(pqOffered(r), ", "), "none"))
+		if r.Protocol != "file" {
+			fmt.Fprintf(w, "  post-quantum key exchange: %s\n", cmp.Or(strings.Join(pqOffered(r), ", "), "none"))
+		}
 		for _, f := range r.Findings {
 			fmt.Fprintf(w, "  %-8s %s  %s\n", f.Severity, f.ID, f.Detail)
 		}
 		fmt.Fprintln(w)
 	}
 	s := summarise(results)
+	if isLocal(results) {
+		fmt.Fprintf(w, "%d files with cryptography · %d pin classical key exchange · %d high findings\n", s.Endpoints, s.Pinned, s.High)
+		return
+	}
 	fmt.Fprintf(w, "%d endpoints · %d scanned · %d meet the %s key-exchange policy · %d high findings\n", s.Endpoints, s.Scanned, s.Ready, p.Name, s.High)
 }
 
@@ -83,16 +121,18 @@ func printText(w io.Writer, results []*Result, p Policy, at time.Time) {
 var reportHTML string
 
 var reportTmpl = template.Must(template.New("report").Funcs(template.FuncMap{
-	"join":  strings.Join,
-	"lower": strings.ToLower,
-	"pq":    pqOffered,
-	"date":  func(t time.Time) string { return t.Format("2006-01-02") },
+	"join":       strings.Join,
+	"lower":      strings.ToLower,
+	"pq":         pqOffered,
+	"contents":   contents,
+	"truststore": isTrustStore,
+	"date":       func(t time.Time) string { return t.Format("2006-01-02") },
 }).Parse(reportHTML))
 
 func writeHTML(w io.Writer, results []*Result, p Policy, at time.Time) error {
 	return reportTmpl.Execute(w, map[string]any{
 		"Version": version, "Policy": p, "At": at.Format("2 Jan 2006, 15:04 MST"),
-		"Results": results, "Summary": summarise(results),
+		"Results": results, "Summary": summarise(results), "Local": isLocal(results),
 	})
 }
 
@@ -124,10 +164,10 @@ func writeCBOM(w io.Writer, results []*Result, p Policy, at time.Time) error {
 	}
 
 	var comps []cdx.Component
-	seen := map[string]bool{}
+	index := map[string]int{}
 	asset := func(ref, name string, cp cdx.CryptoProperties, props []cdx.Property) cdx.BOMReference {
-		if !seen[ref] {
-			seen[ref] = true
+		if _, ok := index[ref]; !ok {
+			index[ref] = len(comps)
 			c := cdx.Component{BOMRef: ref, Type: cdx.ComponentTypeCryptographicAsset, Name: name, CryptoProperties: &cp}
 			if len(props) > 0 {
 				c.Properties = &props
@@ -135,6 +175,20 @@ func writeCBOM(w io.Writer, results []*Result, p Policy, at time.Time) error {
 			comps = append(comps, c)
 		}
 		return cdx.BOMReference(ref)
+	}
+	// foundIn records the file a certificate or key was read from.
+	foundIn := func(ref cdx.BOMReference, path string) {
+		c := &comps[index[string(ref)]]
+		if c.Evidence == nil {
+			c.Evidence = &cdx.Evidence{Occurrences: &[]cdx.EvidenceOccurrence{}}
+		}
+		*c.Evidence.Occurrences = append(*c.Evidence.Occurrences, cdx.EvidenceOccurrence{Location: path})
+	}
+	size := func(bits int) *int {
+		if bits == 0 {
+			return nil
+		}
+		return &bits
 	}
 	algo := func(name string, prim cdx.CryptoPrimitive, level *int) cdx.BOMReference {
 		return asset("crypto/algorithm/"+name, name, cdx.CryptoProperties{
@@ -149,10 +203,64 @@ func writeCBOM(w io.Writer, results []*Result, p Policy, at time.Time) error {
 		}
 		return algo(name, prim, quantumLevel(name))
 	}
+	cert := func(c Cert) cdx.BOMReference {
+		pub := asset("crypto/public-key/"+c.Fingerprint, "public key of "+c.Subject, cdx.CryptoProperties{
+			AssetType: cdx.CryptoAssetTypeRelatedCryptoMaterial,
+			RelatedCryptoMaterialProperties: &cdx.RelatedCryptoMaterialProperties{
+				Type:         cdx.RelatedCryptoMaterialTypePublicKey,
+				AlgorithmRef: algo(c.Key, cdx.CryptoPrimitiveSignature, quantumLevel(c.Key)), Size: size(c.Bits),
+			},
+		}, nil)
+		return asset("crypto/certificate/"+c.Fingerprint, c.Subject, cdx.CryptoProperties{
+			AssetType: cdx.CryptoAssetTypeCertificate,
+			CertificateProperties: &cdx.CertificateProperties{
+				SubjectName: c.Subject, IssuerName: c.Issuer,
+				NotValidBefore: c.NotBefore.Format(time.RFC3339), NotValidAfter: c.NotAfter.Format(time.RFC3339),
+				SignatureAlgorithmRef: algo(c.Sig, cdx.CryptoPrimitiveSignature, quantumLevel(c.Sig)),
+				SubjectPublicKeyRef:   pub, CertificateFormat: "X.509",
+			},
+		}, []cdx.Property{{Name: "pqready:sha256", Value: c.Fingerprint}})
+	}
 
 	for _, r := range results {
 		if r.Err != "" {
 			continue // the CBOM records what was observed; the reports list what could not be reached
+		}
+		var props []cdx.Property
+		for _, f := range r.Findings {
+			props = append(props, cdx.Property{Name: "pqready:finding", Value: f.Severity + " " + f.ID + ": " + f.Detail})
+		}
+		if r.Protocol == "file" {
+			for _, c := range r.Certs {
+				foundIn(cert(c), r.Addr)
+			}
+			for i, k := range r.Keys {
+				typ := cdx.RelatedCryptoMaterialTypePublicKey
+				if strings.Contains(k.Kind, "private") {
+					typ = cdx.RelatedCryptoMaterialTypePrivateKey
+				}
+				m := &cdx.RelatedCryptoMaterialProperties{Type: typ, Size: size(k.Bits)}
+				if k.Alg != "" {
+					m.AlgorithmRef = algo(k.Alg, cdx.CryptoPrimitiveSignature, quantumLevel(k.Alg))
+				}
+				var kp []cdx.Property
+				if k.Encrypted {
+					kp = append(kp, cdx.Property{Name: "pqready:encrypted", Value: "true"})
+				}
+				foundIn(asset(fmt.Sprintf("crypto/%s/%s#%d", typ, r.Addr, i), cmp.Or(k.Alg, "unknown")+" "+k.Kind+" key",
+					cdx.CryptoProperties{AssetType: cdx.CryptoAssetTypeRelatedCryptoMaterial, RelatedCryptoMaterialProperties: m}, kp), r.Addr)
+			}
+			var settings []cdx.Property
+			for _, s := range r.Settings {
+				settings = append(settings, cdx.Property{Name: "pqready:setting", Value: fmt.Sprintf("line %d: %s %s", s.Line, s.Name, s.Value)})
+			}
+			props = append(settings, props...)
+			f := cdx.Component{BOMRef: "file:" + r.Addr, Type: cdx.ComponentTypeFile, Name: r.Addr}
+			if len(props) > 0 {
+				f.Properties = &props
+			}
+			comps = append(comps, f)
+			continue
 		}
 		var refs []cdx.BOMReference
 		pp := &cdx.CryptoProtocolProperties{Type: cdx.CryptoProtocolTypeTLS, Version: strings.TrimPrefix(r.Version, "TLS ")}
@@ -169,26 +277,7 @@ func writeCBOM(w io.Writer, results []*Result, p Policy, at time.Time) error {
 				pp.CipherSuites = &[]cdx.CipherSuite{{Name: r.Cipher}}
 			}
 			for _, c := range r.Certs {
-				keyRef := algo(c.Key, cdx.CryptoPrimitiveSignature, quantumLevel(c.Key))
-				bits := &c.Bits
-				if c.Bits == 0 {
-					bits = nil
-				}
-				pub := asset("crypto/public-key/"+c.Fingerprint, "public key of "+c.Subject, cdx.CryptoProperties{
-					AssetType: cdx.CryptoAssetTypeRelatedCryptoMaterial,
-					RelatedCryptoMaterialProperties: &cdx.RelatedCryptoMaterialProperties{
-						Type: cdx.RelatedCryptoMaterialTypePublicKey, AlgorithmRef: keyRef, Size: bits,
-					},
-				}, nil)
-				refs = append(refs, asset("crypto/certificate/"+c.Fingerprint, c.Subject, cdx.CryptoProperties{
-					AssetType: cdx.CryptoAssetTypeCertificate,
-					CertificateProperties: &cdx.CertificateProperties{
-						SubjectName: c.Subject, IssuerName: c.Issuer,
-						NotValidBefore: c.NotBefore.Format(time.RFC3339), NotValidAfter: c.NotAfter.Format(time.RFC3339),
-						SignatureAlgorithmRef: algo(c.Sig, cdx.CryptoPrimitiveSignature, quantumLevel(c.Sig)),
-						SubjectPublicKeyRef:   pub, CertificateFormat: "X.509",
-					},
-				}, []cdx.Property{{Name: "pqready:sha256", Value: c.Fingerprint}}))
+				refs = append(refs, cert(c))
 			}
 		} else {
 			pp.Type = cdx.CryptoProtocolTypeSSH
@@ -212,10 +301,7 @@ func writeCBOM(w io.Writer, results []*Result, p Policy, at time.Time) error {
 		if len(refs) > 0 {
 			pp.CryptoRefArray = &refs
 		}
-		props := []cdx.Property{{Name: "pqready:endpoint", Value: r.Addr}}
-		for _, f := range r.Findings {
-			props = append(props, cdx.Property{Name: "pqready:finding", Value: f.Severity + " " + f.ID + ": " + f.Detail})
-		}
+		props = append([]cdx.Property{{Name: "pqready:endpoint", Value: r.Addr}}, props...)
 		asset("crypto/protocol/"+r.Protocol+"/"+r.Addr, strings.ToUpper(r.Protocol)+" "+r.Addr,
 			cdx.CryptoProperties{AssetType: cdx.CryptoAssetTypeProtocol, ProtocolProperties: pp}, props)
 	}
