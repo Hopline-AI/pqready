@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io"
@@ -89,6 +90,19 @@ func writeHTML(w io.Writer, results []*Result, p Policy, at time.Time) error {
 		"Version": version, "Policy": p, "At": at.Format("2 Jan 2006, 15:04 MST"),
 		"Results": results, "Summary": summarise(results),
 	})
+}
+
+// Scan is the -json output and the input to pqready diff.
+type Scan struct {
+	Version, Policy string
+	At              time.Time
+	Results         []*Result
+}
+
+func writeJSON(w io.Writer, results []*Result, p Policy, at time.Time) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(Scan{Version: version, Policy: p.Name, At: at, Results: results})
 }
 
 // writeCBOM records what was observed as a CycloneDX 1.6 cryptography bill of materials.

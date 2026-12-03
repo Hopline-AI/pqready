@@ -26,7 +26,8 @@ var pqGroups = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP
 var classicalGroups = []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521}
 
 type Result struct {
-	Target, Addr, Protocol string
+	Target, Addr, Protocol string // Protocol: tls, ssh or file
+	StartTLS               string // smtp, imap, pop3, ldap, ftp or postgres when TLS starts mid-stream
 	Err                    string // set when the endpoint could not be scanned at all
 
 	// TLS
@@ -37,11 +38,34 @@ type Result struct {
 	Certs                  []Cert
 	PublicChain            bool // the chain verifies against the system's public roots
 
+	// TLS, from raw ClientHellos that do not look like a modern client
+	Versions        []string // protocol versions the server accepts
+	RSAKeyTransport bool     // accepts TLS_RSA_* key transport
+	WeakCiphers     []string // RC4, 3DES, NULL, EXPORT and similar suites accepted
+
 	// SSH
 	Banner                 string
 	Kex, HostKeys, Ciphers []string
 
+	// Files (pqready local)
+	Keys     []Key
+	Settings []Setting
+
 	Findings []Finding
+}
+
+// Key describes key material found on disk. Never the key itself.
+type Key struct {
+	Kind      string // private, public, ssh-private, ssh-public, ssh-host
+	Alg       string // RSA-2048, ECDSA-P-256, Ed25519, ML-DSA-65, ...
+	Bits      int
+	Encrypted bool
+}
+
+// Setting is one cryptographic configuration directive found in a config file.
+type Setting struct {
+	Line        int
+	Name, Value string
 }
 
 type Cert struct {
@@ -50,10 +74,10 @@ type Cert struct {
 	NotBefore, NotAfter                    time.Time
 }
 
-type target struct{ raw, host, port, proto string }
+type target struct{ raw, host, port, proto, starttls string }
 
 func scan(t target, timeout time.Duration) *Result {
-	r := &Result{Target: t.raw, Addr: net.JoinHostPort(t.host, t.port), Protocol: t.proto}
+	r := &Result{Target: t.raw, Addr: net.JoinHostPort(t.host, t.port), Protocol: t.proto, StartTLS: t.starttls}
 	if t.proto == "ssh" {
 		scanSSH(r, timeout)
 	} else {
@@ -63,7 +87,7 @@ func scan(t target, timeout time.Duration) *Result {
 }
 
 func scanTLS(r *Result, host string, timeout time.Duration) {
-	st, err := handshake(r.Addr, host, timeout, &tls.Config{})
+	st, err := handshake(r, host, timeout, &tls.Config{})
 	var op *net.OpError
 	if errors.As(err, &op) && op.Op == "dial" {
 		r.Err = "unreachable: " + op.Err.Error()
@@ -72,7 +96,7 @@ func scanTLS(r *Result, host string, timeout time.Duration) {
 	if err != nil {
 		// A modern ClientHello carries a ~1.2 KB ML-KEM key share. Some middleboxes and
 		// servers choke on it; if a classical-only hello gets through, that is the finding.
-		if st, _ = handshake(r.Addr, host, timeout, &tls.Config{CurvePreferences: classicalGroups}); st != nil {
+		if st, _ = handshake(r, host, timeout, &tls.Config{CurvePreferences: classicalGroups}); st != nil {
 			r.PQHelloDropped = true
 		}
 	}
@@ -98,7 +122,7 @@ func scanTLS(r *Result, host string, timeout time.Duration) {
 	}
 
 	for _, g := range pqGroups {
-		_, err := handshake(r.Addr, host, timeout, &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{g}})
+		_, err := handshake(r, host, timeout, &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{g}})
 		switch {
 		case err == nil:
 			r.PQGroups = append(r.PQGroups, g.String())
@@ -108,19 +132,42 @@ func scanTLS(r *Result, host string, timeout time.Duration) {
 	}
 }
 
-func handshake(addr, sni string, timeout time.Duration, cfg *tls.Config) (*tls.ConnectionState, error) {
+func handshake(r *Result, sni string, timeout time.Duration, cfg *tls.Config) (*tls.ConnectionState, error) {
 	cfg.ServerName = sni
 	cfg.InsecureSkipVerify = true // an inventory records whatever the server presents; it does not trust it
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	d := &tls.Dialer{NetDialer: &net.Dialer{Timeout: timeout}, Config: cfg}
-	c, err := d.DialContext(ctx, "tcp", addr)
+	c, err := dial(ctx, r)
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
-	st := c.(*tls.Conn).ConnectionState()
+	tc := tls.Client(c, cfg)
+	if err := tc.HandshakeContext(ctx); err != nil {
+		return nil, err
+	}
+	st := tc.ConnectionState()
 	return &st, nil
+}
+
+// dial connects to the endpoint and, for STARTTLS services, runs the plaintext
+// exchange up to the point where the TLS handshake begins. Every TLS probe uses it.
+func dial(ctx context.Context, r *Result) (net.Conn, error) {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "tcp", r.Addr)
+	if err != nil {
+		return nil, err
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		c.SetDeadline(dl)
+	}
+	if r.StartTLS != "" {
+		if err := startTLS(c, r.StartTLS); err != nil {
+			c.Close()
+			return nil, fmt.Errorf("STARTTLS %s: %w", r.StartTLS, err)
+		}
+	}
+	return c, nil
 }
 
 // refused reports whether the server answered with a TLS alert: a clear "no".
