@@ -32,7 +32,10 @@ func main() {
 }
 
 // outputs holds the flags every mode shares: the policy and the report files.
-type outputs struct{ policy, cbom, html, json *string }
+type outputs struct {
+	policy, cbom, html, json *string
+	redact                   *bool
+}
 
 func outputFlags(fs *flag.FlagSet) *outputs {
 	return &outputs{
@@ -40,6 +43,7 @@ func outputFlags(fs *flag.FlagSet) *outputs {
 		cbom:   fs.String("cbom", "", "write a CycloneDX 1.6 CBOM to `file`"),
 		html:   fs.String("html", "", "write an HTML report to `file`"),
 		json:   fs.String("json", "", "write machine-readable results to `file` (input for pqready diff)"),
+		redact: fs.Bool("redact", false, "replace hostnames, IPs, paths and your certificate names with stable pseudonyms in every output"),
 	}
 }
 
@@ -53,6 +57,9 @@ func (o *outputs) Policy() Policy {
 
 // emit prints the text report and writes whichever report files were asked for.
 func (o *outputs) emit(results []*Result, p Policy, at time.Time) {
+	if *o.redact {
+		redact(results)
+	}
 	printText(os.Stdout, results, p, at)
 	for _, out := range []struct {
 		path  string
