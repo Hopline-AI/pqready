@@ -8,8 +8,15 @@ It is one static binary. It connects only to the hosts you list, and local mode 
 
 ## Install
 
-Download a binary for Linux, macOS or Windows from the [releases page](https://github.com/Hopline-AI/pqready/releases)
-and check it against `SHA256SUMS`. Or build it with Go 1.27 or later:
+Download a binary for Linux, macOS or Windows from the [releases page](https://github.com/Hopline-AI/pqready/releases).
+Each release has a `SHA256SUMS` file, and each binary has a signed build provenance attestation that ties it to the
+commit and CI run that built it:
+
+```sh
+gh attestation verify pqready-linux-amd64 --repo Hopline-AI/pqready
+```
+
+Or build it with Go 1.27 or later:
 
 ```sh
 go install github.com/Hopline-AI/pqready@latest
