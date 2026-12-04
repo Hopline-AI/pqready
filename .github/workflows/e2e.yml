@@ -15,8 +15,8 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -148,7 +148,7 @@ jobs:
           echo "$(wc -l < "$RUNNER_TEMP/keylines") key lines checked"
           if grep -lF -f "$RUNNER_TEMP/keylines" out/*; then fail "private key material in the files above"; fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: reports-linux
@@ -162,8 +162,8 @@ jobs:
     env:
       MSYS_NO_PATHCONV: 1 # Git Bash: pass C:\ paths and openssl -subj through as written
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - run: go build -o pqready.exe .
@@ -219,7 +219,7 @@ jobs:
           echo "$(wc -l < keylines) key lines checked"
           if grep -lF -f keylines out/*; then fail "private key material in the files above"; fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: reports-windows
@@ -228,8 +228,8 @@ jobs:
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - run: go build -o pqready .
@@ -261,7 +261,7 @@ jobs:
           echo "$(wc -l < keylines) key lines checked"
           if grep -lF -f keylines out/*; then fail "private key material in the files above"; fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: reports-macos
