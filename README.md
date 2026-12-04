@@ -156,9 +156,11 @@ The tests start local TLS, SSH and STARTTLS servers (hybrid, classical-only, leg
 large ClientHellos, weak and long-lived certificates) and builds keystores and config files in a temp directory. It
 needs no network. The tests also check that no private key material reaches any report, that every finding has a fix,
 and that `-redact` leaves no hostname, IP, path or fingerprint behind. CI runs `gofmt`, `go vet` and the tests on
-every push.
+every push, then runs the binary end to end on stock Ubuntu, Windows and macOS: local mode over `/etc` with nginx,
+Apache, HAProxy, sshd and a JDK installed, and scans of local and public servers.
 
-[docs/VALIDATION.md](docs/VALIDATION.md) checks pqready's results against OpenSSL, OpenSSH and testssl.sh on public servers.
+[docs/VALIDATION.md](docs/VALIDATION.md) checks pqready's results against OpenSSL, OpenSSH and testssl.sh on public
+servers: 123 of 134 checks agree, and none shows pqready to be wrong.
 
 Bug reports and pull requests are welcome. Commit messages follow
 [Conventional Commits](https://www.conventionalcommits.org/). To report a security issue, see [SECURITY.md](SECURITY.md).
