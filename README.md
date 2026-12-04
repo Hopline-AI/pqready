@@ -158,6 +158,8 @@ needs no network. The tests also check that no private key material reaches any 
 and that `-redact` leaves no hostname, IP, path or fingerprint behind. CI runs `gofmt`, `go vet` and the tests on
 every push.
 
+[docs/VALIDATION.md](docs/VALIDATION.md) checks pqready's results against OpenSSL, OpenSSH and testssl.sh on public servers.
+
 Bug reports and pull requests are welcome. Commit messages follow
 [Conventional Commits](https://www.conventionalcommits.org/). To report a security issue, see [SECURITY.md](SECURITY.md).
 
