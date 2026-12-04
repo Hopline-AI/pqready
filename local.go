@@ -440,9 +440,11 @@ func readSettings(path string, data []byte) []Setting {
 	lines := strings.Split(string(data), "\n")
 	for i := 0; i < len(lines); i++ {
 		n, line := i+1, strings.TrimSuffix(lines[i], "\r")
-		for strings.HasSuffix(line, `\`) && i+1 < len(lines) { // continuation, as in java.security
+		// A continuation, as in java.security or Apache. The space around the break
+		// becomes one space: Java drops it, and Apache splits words at it.
+		for strings.HasSuffix(line, `\`) && i+1 < len(lines) {
 			i++
-			line = strings.TrimSuffix(line, `\`) + strings.TrimSuffix(lines[i], "\r")
+			line = strings.TrimRight(strings.TrimSuffix(line, `\`), " \t") + " " + strings.TrimLeft(strings.TrimSuffix(lines[i], "\r"), " \t\f")
 		}
 		line, _, _ = strings.Cut(line, "#")
 		line = strings.TrimSuffix(strings.TrimSpace(line), ";")

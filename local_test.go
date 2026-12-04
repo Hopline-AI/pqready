@@ -78,7 +78,7 @@ func TestLocal(t *testing.T) {
 	write("nginx/pinned.conf", []byte("server {\n    ssl_ecdh_curve X25519:prime256v1;\n}\n"))
 	write("nginx/hybrid.conf", []byte("ssl_ecdh_curve X25519MLKEM768:X25519;\nssl_conf_command Groups ?*X25519MLKEM768:X25519;\n"))
 	write("nginx/legacy.conf", []byte("ssl_protocols TLSv1 TLSv1.2;\n"))
-	write("apache/ssl.conf", []byte("SSLProtocol all -SSLv3\nSSLOpenSSLConfCmd Curves X25519MLKEM768:X25519\n"))
+	write("apache/ssl.conf", []byte("SSLProtocol all\\\n    -SSLv3\nSSLOpenSSLConfCmd Curves X25519MLKEM768:X25519\n"))
 	write("haproxy/haproxy.cfg", []byte("frontend web\n  bind :443 ssl crt /x.pem curves X25519:P-256 ssl-min-ver TLSv1.2\n"))
 	write("java/java.security", []byte("# TLSv1 and TLSv1.1 dropped from the list\njdk.tls.disabledAlgorithms=SSLv3, \\\n    RC4, DES\n"))
 	write("openssl/openssl.cnf", []byte("[system_default_sect]\nMinProtocol = TLSv1.2\nGroups = ?X25519MLKEM768:X25519\n"))
@@ -156,7 +156,8 @@ func TestLocal(t *testing.T) {
 		{1, "KexAlgorithms", "mlkem768x25519-sha256,curve25519-sha256"}, {2, "HostKey", "/etc/ssh/ssh_host_ed25519_key"}}) {
 		t.Errorf("sshd_config settings: %+v", r)
 	}
-	if r := byPath["java/java.security"]; r == nil || len(r.Settings) != 1 || r.Settings[0].Line != 2 {
+	// Java drops the leading white space of a continuation line.
+	if r := byPath["java/java.security"]; r == nil || !slices.Equal(r.Settings, []Setting{{2, "jdk.tls.disabledAlgorithms", "SSLv3, RC4, DES"}}) {
 		t.Errorf("java.security settings: %+v", r)
 	}
 
