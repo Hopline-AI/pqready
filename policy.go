@@ -261,8 +261,11 @@ func allowedLegacy(s Setting) []string {
 	switch strings.ToLower(s.Name) {
 	case "ssl_protocols": // nginx: the versions allowed
 		on = strings.Fields(v)
-	case "ssl-min-ver", "minprotocol": // the lowest version allowed
-		on = []string{v}
+	case "ssl-min-ver", "minprotocol": // the lowest version allowed, so it and every later one
+		order := []string{"sslv3", "tlsv1", "tlsv1.1"}
+		if i := slices.Index(order, strings.TrimSuffix(v, ".0")); i >= 0 {
+			on = order[i:]
+		}
 	case "sslprotocol": // Apache: all, +v and -v edit the set; a bare version replaces it
 		set := map[string]bool{}
 		for _, t := range strings.Fields(v) {

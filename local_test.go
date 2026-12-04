@@ -254,3 +254,13 @@ func jks(leaf, ca []byte) []byte {
 	b.Write(make([]byte, 20)) // integrity check
 	return b.Bytes()
 }
+
+func TestMinVersion(t *testing.T) {
+	for v, want := range map[string]string{"TLSv1.0": "TLSv1, TLSv1.1", "TLSv1": "TLSv1, TLSv1.1", "SSLv3": "SSLv3, TLSv1, TLSv1.1", "TLSv1.1": "TLSv1.1", "TLSv1.2": ""} {
+		for _, name := range []string{"ssl-min-ver", "MinProtocol"} {
+			if got := strings.Join(allowedLegacy(Setting{1, name, v}), ", "); got != want {
+				t.Errorf("%s %s allows %q, want %q", name, v, got, want)
+			}
+		}
+	}
+}
