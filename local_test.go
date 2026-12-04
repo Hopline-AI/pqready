@@ -61,6 +61,7 @@ func TestLocal(t *testing.T) {
 	sshPub, _ := ssh.NewPublicKey(edPub)
 	write("keys/authorized_keys", slices.Concat([]byte("# admins, and a legacy DSA key\nfrom=\"10.0.0.0/8\" "),
 		ssh.MarshalAuthorizedKey(sshPub), []byte("ssh-dss AAAAB3NzaC1kc3MAAACBAP legacy@host\n")))
+	write("win/administrators_authorized_keys", ssh.MarshalAuthorizedKey(sshPub)) // Windows OpenSSH
 
 	ec, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	leaf, ca := selfSigned(t, ec, soon).Certificate[0], selfSigned(t, ec, late).Certificate[0]
@@ -104,24 +105,25 @@ func TestLocal(t *testing.T) {
 		byPath[rel], got[rel] = r, ids(r)
 	}
 	want := map[string][]string{
-		"certs/server.pem":     {"weak-certificate", "weak-key", "classical-auth"},
-		"certs/enc.key":        nil,
-		"keys/id_ed25519":      nil,
-		"keys/id_ed25519_enc":  nil,
-		"keys/authorized_keys": {"weak-key"},
-		"app/keystore.jks":     {"long-lived-classical-cert", "classical-auth"},
-		"ca/bundle.pem":        {"trust-store"},
-		"ssh-a/sshd_config":    {"kex-pinned-classical"},
-		"ssh-b/sshd_config":    nil,
-		"ssh-b/crypto.conf":    nil,
-		"nginx/pinned.conf":    {"kex-pinned-classical"},
-		"nginx/hybrid.conf":    nil,
-		"nginx/legacy.conf":    {"legacy-tls"},
-		"apache/ssl.conf":      {"legacy-tls"},
-		"haproxy/haproxy.cfg":  {"kex-pinned-classical"},
-		"java/java.security":   {"legacy-tls"},
-		"openssl/openssl.cnf":  nil,
-		"junk.p12":             {"not-inspected"},
+		"certs/server.pem":                   {"weak-certificate", "weak-key", "classical-auth"},
+		"certs/enc.key":                      nil,
+		"keys/id_ed25519":                    nil,
+		"keys/id_ed25519_enc":                nil,
+		"keys/authorized_keys":               {"weak-key"},
+		"win/administrators_authorized_keys": nil,
+		"app/keystore.jks":                   {"long-lived-classical-cert", "classical-auth"},
+		"ca/bundle.pem":                      {"trust-store"},
+		"ssh-a/sshd_config":                  {"kex-pinned-classical"},
+		"ssh-b/sshd_config":                  nil,
+		"ssh-b/crypto.conf":                  nil,
+		"nginx/pinned.conf":                  {"kex-pinned-classical"},
+		"nginx/hybrid.conf":                  nil,
+		"nginx/legacy.conf":                  {"legacy-tls"},
+		"apache/ssl.conf":                    {"legacy-tls"},
+		"haproxy/haproxy.cfg":                {"kex-pinned-classical"},
+		"java/java.security":                 {"legacy-tls"},
+		"openssl/openssl.cnf":                nil,
+		"junk.p12":                           {"not-inspected"},
 	}
 	for p, w := range want {
 		if r, ok := got[p]; !ok || !slices.Equal(r, w) {
@@ -138,12 +140,13 @@ func TestLocal(t *testing.T) {
 	}
 
 	for path, keys := range map[string][]Key{
-		"certs/server.pem":     {{Kind: "private", Alg: "RSA-1024", Bits: 1024}},
-		"certs/enc.key":        {{Kind: "private", Encrypted: true}},
-		"keys/id_ed25519":      {{Kind: "ssh-private", Alg: "Ed25519", Bits: 256}},
-		"keys/id_ed25519_enc":  {{Kind: "ssh-private", Alg: "Ed25519", Bits: 256, Encrypted: true}},
-		"keys/authorized_keys": {{Kind: "ssh-public", Alg: "Ed25519", Bits: 256}, {Kind: "ssh-public", Alg: "DSA"}},
-		"app/keystore.jks":     {{Kind: "private", Alg: "ECDSA-P-256", Bits: 256, Encrypted: true}},
+		"certs/server.pem":                   {{Kind: "private", Alg: "RSA-1024", Bits: 1024}},
+		"certs/enc.key":                      {{Kind: "private", Encrypted: true}},
+		"keys/id_ed25519":                    {{Kind: "ssh-private", Alg: "Ed25519", Bits: 256}},
+		"keys/id_ed25519_enc":                {{Kind: "ssh-private", Alg: "Ed25519", Bits: 256, Encrypted: true}},
+		"keys/authorized_keys":               {{Kind: "ssh-public", Alg: "Ed25519", Bits: 256}, {Kind: "ssh-public", Alg: "DSA"}},
+		"win/administrators_authorized_keys": {{Kind: "ssh-public", Alg: "Ed25519", Bits: 256}},
+		"app/keystore.jks":                   {{Kind: "private", Alg: "ECDSA-P-256", Bits: 256, Encrypted: true}},
 	} {
 		if r := byPath[path]; r == nil || !slices.Equal(r.Keys, keys) {
 			t.Errorf("%s: keys %+v, want %+v", path, r, keys)
@@ -187,7 +190,7 @@ func TestLocal(t *testing.T) {
 		}
 	}
 	if !strings.Contains(text.String(), "ca/bundle.pem  FILE · trust store · 6 certificates\n  LOW      trust-store") ||
-		!strings.Contains(text.String(), "18 files with cryptography · 3 pin classical key exchange") {
+		!strings.Contains(text.String(), "19 files with cryptography · 3 pin classical key exchange") {
 		t.Errorf("text report:\n%s", text.String())
 	}
 	for _, want := range []string{"Line 2", "ssl_ecdh_curve X25519:prime256v1", "ECDSA-P-256", "encrypted", "files with cryptography"} {

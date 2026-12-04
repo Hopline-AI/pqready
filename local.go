@@ -138,7 +138,7 @@ func inspect(path string, data []byte) *Result {
 		}
 	default:
 		readPEM(r, data)
-		if strings.HasPrefix(name, "authorized_keys") || ext == ".pub" {
+		if strings.Contains(name, "authorized_keys") || ext == ".pub" {
 			readSSHKeys(r, data)
 		}
 		r.Settings = readSettings(path, data)
