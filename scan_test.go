@@ -196,6 +196,9 @@ func TestLegacyTLS(t *testing.T) {
 		{"3DES", serveTLS(t, &tls.Config{Certificates: rsaCert,
 			CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA}}), []string{"TLS 1.2", "TLS 1.3"}, false,
 			[]string{"3DES: TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA"}, []string{"weak-cipher", "classical-auth"}},
+		{"RC4", serveTLS(t, &tls.Config{Certificates: rsaCert,
+			CipherSuites: []uint16{tls.TLS_ECDHE_RSA_WITH_RC4_128_SHA}}), []string{"TLS 1.2", "TLS 1.3"}, false,
+			[]string{"RC4: TLS_ECDHE_RSA_WITH_RC4_128_SHA"}, []string{"weak-cipher", "classical-auth"}},
 		{"TLS 1.3 only", serveTLS(t, &tls.Config{Certificates: ecCert, MinVersion: tls.VersionTLS13}),
 			[]string{"TLS 1.3"}, false, nil, []string{"classical-auth"}},
 		// Go's own client cannot reach these two; the raw probes must still report them.
