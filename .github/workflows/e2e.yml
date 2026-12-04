@@ -1,0 +1,268 @@
+name: e2e
+
+# Runs pqready on real Linux, Windows and macOS systems with stock packages.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install nginx, Apache, HAProxy, OpenSSH and a JDK
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nginx apache2 haproxy openssh-server default-jdk-headless ssl-cert
+          grep PRETTY_NAME /etc/os-release
+          openssl version; nginx -v; apache2 -v | head -1; haproxy -v | head -1; ssh -V
+
+      - name: Configure TLS and SSH servers
+        run: |
+          sudo mkdir -p /etc/ssl/pqready
+          cd /etc/ssl/pqready
+          sudo openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=localhost -keyout nginx.key -out nginx.crt
+          sudo openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj /CN=localhost -keyout haproxy.key -out haproxy.crt
+          sudo sh -c 'cat haproxy.crt haproxy.key > haproxy.pem && chmod 600 haproxy.pem'
+
+          # nginx: TLS on 443. Its stock site on port 80 would clash with Apache.
+          sudo rm -f /etc/nginx/sites-enabled/default
+          sudo tee /etc/nginx/conf.d/pqready.conf <<'EOF'
+          server {
+              listen 443 ssl;
+              server_name localhost;
+              ssl_certificate /etc/ssl/pqready/nginx.crt;
+              ssl_certificate_key /etc/ssl/pqready/nginx.key;
+              ssl_protocols TLSv1.1 TLSv1.2 TLSv1.3;
+              ssl_ecdh_curve X25519:prime256v1;
+          }
+          EOF
+          sudo nginx -t
+          sudo systemctl restart nginx
+
+          # Apache: the stock default-ssl site on 8443, and server-wide TLS settings.
+          sudo a2enmod -q ssl
+          sudo a2ensite -q default-ssl
+          sudo sed -i 's/Listen 443/Listen 8443/' /etc/apache2/ports.conf
+          sudo sed -i 's/:443>/:8443>/' /etc/apache2/sites-available/default-ssl.conf
+          sudo tee /etc/apache2/conf-available/pqready.conf <<'EOF'
+          # pqready e2e
+          SSLProtocol -all +TLSv1.2 +TLSv1.3
+          SSLOpenSSLConfCmd Curves X25519:prime256v1
+          EOF
+          sudo a2enconf -q pqready
+          sudo apache2ctl configtest
+          sudo systemctl restart apache2
+
+          # HAProxy: a TLS frontend with its own curves and minimum version.
+          sudo tee -a /etc/haproxy/haproxy.cfg <<'EOF'
+
+          frontend pqready
+              bind :9443 ssl crt /etc/ssl/pqready/haproxy.pem curves X25519:P-256 ssl-min-ver TLSv1.0
+              default_backend web
+          backend web
+              server apache 127.0.0.1:80
+          EOF
+          sudo haproxy -c -f /etc/haproxy/haproxy.cfg
+
+          # sshd: classical key exchange pinned in a drop-in.
+          sudo tee /etc/ssh/sshd_config.d/pqready.conf <<'EOF'
+          # pqready e2e
+          KexAlgorithms curve25519-sha256,ecdh-sha2-nistp256
+          Ciphers aes256-gcm@openssh.com,aes128-ctr
+          EOF
+          sudo mkdir -p /run/sshd
+          sudo sshd -t
+          sudo systemctl restart ssh
+
+      - run: go build -o pqready .
+
+      - name: Scan /etc and /usr/lib/jvm
+        run: |
+          mkdir out
+          time sudo ./pqready local -json out/local.json -cbom out/local.cdx.json -html out/local.html /etc /usr/lib/jvm > out/local.txt
+          grep -v '^  ' out/local.txt
+          jq -r '[.Results[].Findings[]? | "\(.Severity) \(.ID)"] | group_by(.) | .[] | "\(length) \(.[0])"' out/local.json
+
+      - name: Scan localhost
+        run: time ./pqready -json out/net.json -html out/net.html -cbom out/net.cdx.json localhost:443 localhost:8443 ssh://localhost | tee out/net.txt
+
+      - name: Check the results
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          q() { jq -e "$@" > /dev/null; }
+
+          q '.Results[] | select(.Addr == "/etc/ssl/certs/ca-certificates.crt") | any(.Findings[]?; .ID == "trust-store")' out/local.json ||
+            fail "ca-certificates.crt is not reported as a trust store"
+
+          # setting FILE LINE NAME FINDING: the line is recorded and raises FINDING (- for none).
+          setting() {
+            q --arg f "$1" --argjson l "$2" --arg n "$3" --arg id "$4" '.Results[] | select(.Addr == $f) |
+              any(.Settings[]?; .Line == $l and .Name == $n) and
+              [.Findings[]? | select(.Detail | startswith("\($n) on line \($l) ")) | .ID] == (if $id == "-" then [] else [$id] end)
+            ' out/local.json || fail "$1 line $2: $3 not recorded, or its finding is not $4"
+          }
+          setting /etc/nginx/conf.d/pqready.conf 6 ssl_protocols legacy-tls
+          setting /etc/nginx/conf.d/pqready.conf 7 ssl_ecdh_curve kex-pinned-classical
+          setting /etc/apache2/conf-available/pqready.conf 2 SSLProtocol -
+          setting /etc/apache2/conf-available/pqready.conf 3 "SSLOpenSSLConfCmd Curves" kex-pinned-classical
+          bind=$(grep -n 'bind :9443' /etc/haproxy/haproxy.cfg | cut -d: -f1)
+          setting /etc/haproxy/haproxy.cfg "$bind" curves kex-pinned-classical
+          setting /etc/haproxy/haproxy.cfg "$bind" ssl-min-ver legacy-tls
+          q --arg d "ssl-min-ver on line $bind allows TLSv1, TLSv1.1." '.Results[] | select(.Addr == "/etc/haproxy/haproxy.cfg") | any(.Findings[]?; .Detail == $d)' out/local.json ||
+            fail "HAProxy: ssl-min-ver TLSv1.0 must report TLS 1.0 and 1.1"
+          setting /etc/ssh/sshd_config.d/pqready.conf 2 KexAlgorithms kex-pinned-classical
+          setting /etc/ssh/sshd_config.d/pqready.conf 3 Ciphers -
+
+          # The private keys were read, so the leak check below means something.
+          key() {
+            q --arg f "$1" --arg k "$2" --arg a "$3" '.Results[] | select(.Addr == $f) | any(.Keys[]?; .Kind == $k and .Alg == $a)' out/local.json ||
+              fail "$1: no $3 $2 key"
+          }
+          key /etc/ssl/pqready/nginx.key private RSA-2048
+          key /etc/ssl/pqready/haproxy.pem private ECDSA-P-256
+          key /etc/ssl/private/ssl-cert-snakeoil.key private RSA-2048
+          key /etc/ssh/ssh_host_ed25519_key ssh-private Ed25519
+
+          q '(.Results | length) == 3 and all(.Results[]; .Err == "")' out/net.json || fail "a localhost scan failed"
+          q '.Results[] | select(.Addr == "localhost:443") | .Group == "X25519" and .PQGroups == null and any(.Findings[]?; .ID == "kex-not-pq")' out/net.json ||
+            fail "nginx: want classical X25519 only, as ssl_ecdh_curve pins"
+          q '.Results[] | select(.Addr == "localhost:8443") | .Certs[0].Key == "RSA-2048" and any(.Findings[]?; .ID == "kex-not-pq")' out/net.json ||
+            fail "Apache: want the snakeoil RSA-2048 certificate and classical key exchange"
+          q '.Results[] | select(.Addr == "localhost:22") | .Kex == ["curve25519-sha256", "ecdh-sha2-nistp256"] and any(.Findings[]?; .ID == "kex-not-pq")' out/net.json ||
+            fail "sshd: want the pinned KexAlgorithms"
+
+          # No line of any private key may reach an output. html/template writes + as &#43;.
+          sudo cat /etc/ssl/pqready/*.key /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssh/ssh_host_*_key |
+            grep -v -e '^-----' -e ':' | awk 'length >= 20' | sed 'p; s/+/\&#43;/g' | sort -u > "$RUNNER_TEMP/keylines"
+          echo "$(wc -l < "$RUNNER_TEMP/keylines") key lines checked"
+          if grep -lF -f "$RUNNER_TEMP/keylines" out/*; then fail "private key material in the files above"; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-linux
+          path: out/
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      MSYS_NO_PATHCONV: 1 # Git Bash: pass C:\ paths and openssl -subj through as written
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o pqready.exe .
+
+      - name: Run pqready.exe from PowerShell
+        shell: pwsh
+        run: |
+          $v = ./pqready.exe version
+          $d = ./pqready.exe -dry-run example.com
+          $v; $d
+          if ($v -notmatch '^pqready \d+\.\d+\.\d+$') { throw "version printed '$v'" }
+          if ($d -ne 'example.com:443  tls') { throw "dry run printed '$d'" }
+
+      - name: Scan a generated key pair and C:\ProgramData\ssh
+        run: |
+          mkdir keys out
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=pqready-e2e -keyout keys/server.key -out keys/server.crt
+          ssh-keygen -q -t ed25519 -N '' -f keys/id_ed25519
+          roots=(keys)
+          if [ -d /c/ProgramData/ssh ]; then roots+=('C:\ProgramData\ssh'); ls -l /c/ProgramData/ssh; else echo 'No C:\ProgramData\ssh'; fi
+          time ./pqready.exe local -json out/local.json -cbom out/local.cdx.json -html out/local.html "${roots[@]}" | tee out/local.txt
+
+      - name: Scan github.com
+        run: time ./pqready.exe -json out/net.json github.com:443 ssh://github.com | tee out/net.txt
+
+      - name: Check the results
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          q() { jq -e "$@" > /dev/null; }
+          key() {
+            q --arg f "$1" --arg k "$2" --arg a "$3" '.Results[] | select(.Addr == $f) | any(.Keys[]?; .Kind == $k and .Alg == $a)' out/local.json ||
+              fail "$1: no $3 $2 key"
+          }
+          key 'keys\server.key' private RSA-2048
+          key 'keys\id_ed25519' ssh-private Ed25519
+          key 'keys\id_ed25519.pub' ssh-public Ed25519
+          q '.Results[] | select(.Addr == "keys\\server.crt") | .Certs[0].Key == "RSA-2048" and any(.Findings[]?; .ID == "classical-auth")' out/local.json ||
+            fail "keys\\server.crt: want one RSA-2048 certificate"
+          shopt -s nullglob
+          for f in /c/ProgramData/ssh/ssh_host_*_key; do
+            q --arg f "C:\\ProgramData\\ssh\\${f##*/}" '.Results[] | select(.Addr == $f) | .Keys[0].Kind == "ssh-private"' out/local.json ||
+              fail "$f: not read as an SSH private key"
+          done
+
+          q '(.Results | length) == 2 and all(.Results[]; .Err == "")' out/net.json || fail "a github.com scan failed"
+          q '.Results[] | select(.Addr == "github.com:443") | (.Version | startswith("TLS 1.")) and (.Certs | length) > 0' out/net.json ||
+            fail "github.com:443: no TLS version or certificate"
+          q '.Results[] | select(.Addr == "github.com:22") | (.Banner | startswith("SSH-2.0-")) and (.Kex | length) > 0' out/net.json ||
+            fail "github.com:22: no SSH banner or key exchange list"
+
+          cat keys/server.key keys/id_ed25519 /c/ProgramData/ssh/ssh_host_*_key | tr -d '\r' |
+            grep -v -e '^-----' -e ':' | awk 'length >= 20' | sed 'p; s/+/\&#43;/g' | sort -u > keylines
+          echo "$(wc -l < keylines) key lines checked"
+          if grep -lF -f keylines out/*; then fail "private key material in the files above"; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-windows
+          path: out/
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build -o pqready .
+
+      - name: Scan /etc and a generated key pair
+        run: |
+          ./pqready version
+          test "$(./pqready -dry-run example.com)" = 'example.com:443  tls'
+          mkdir keys out
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=pqready-e2e -keyout keys/server.key -out keys/server.crt
+          ssh-keygen -q -t ed25519 -N '' -f keys/id_ed25519
+          time sudo ./pqready local -json out/local.json -cbom out/local.cdx.json -html out/local.html /etc keys > out/local.txt
+          grep -v '^  ' out/local.txt
+
+      - name: Check the results
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          q() { jq -e "$@" > /dev/null; }
+          q '.Results[] | select(.Addr == "/etc/ssl/cert.pem") | any(.Findings[]?; .ID == "trust-store")' out/local.json ||
+            fail "/etc/ssl/cert.pem is not reported as a trust store"
+          q '.Results[] | select(.Addr == "keys/server.key") | .Keys == [{"Kind": "private", "Alg": "RSA-2048", "Bits": 2048, "Encrypted": false}]' out/local.json ||
+            fail "keys/server.key: want one RSA-2048 private key"
+          q '.Results[] | select(.Addr == "keys/id_ed25519") | .Keys[0].Alg == "Ed25519"' out/local.json ||
+            fail "keys/id_ed25519: want an Ed25519 key"
+
+          shopt -s nullglob
+          sudo cat keys/server.key keys/id_ed25519 /etc/ssh/ssh_host_*_key |
+            grep -v -e '^-----' -e ':' | awk 'length >= 20' | sed 'p; s/+/\&#43;/g' | sort -u > keylines
+          echo "$(wc -l < keylines) key lines checked"
+          if grep -lF -f keylines out/*; then fail "private key material in the files above"; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-macos
+          path: out/
