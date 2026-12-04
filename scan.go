@@ -21,7 +21,6 @@ import (
 	"time"
 )
 
-// pqGroups are the post-quantum TLS key exchanges Go can offer.
 var pqGroups = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.MLKEM1024}
 
 var classicalGroups = []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521}
@@ -56,7 +55,7 @@ type Result struct {
 	Findings []Finding
 }
 
-// Key describes key material found on disk. Never the key itself.
+// Key records the algorithm and size of key material found on disk, never the key.
 type Key struct {
 	Kind      string // private, public, ssh-private, ssh-public
 	Alg       string // RSA-2048, ECDSA-P-256, Ed25519, ML-DSA-65, ...
@@ -64,7 +63,6 @@ type Key struct {
 	Encrypted bool
 }
 
-// Setting is one cryptographic configuration directive found in a config file.
 type Setting struct {
 	Line        int
 	Name, Value string
@@ -102,15 +100,15 @@ func scanTLS(r *Result, host string, timeout time.Duration) {
 		return
 	}
 	if err != nil {
-		// A modern ClientHello carries a ~1.2 KB ML-KEM key share. Some middleboxes and
-		// servers choke on it; if a classical-only hello gets through, that is the finding.
+		// The ML-KEM key share adds ~1.2 KB to the ClientHello, which some middleboxes
+		// drop. If a classical-only hello gets through, report that.
 		if st, _ = handshake(r, host, timeout, &tls.Config{CurvePreferences: classicalGroups}); st != nil {
 			r.PQHelloDropped = true
 		}
 	}
 	if st == nil {
-		// Go's client no longer offers TLS 1.0/1.1 or RSA key transport, so the worst
-		// servers fail here. The raw probes still reach them.
+		// Go's client no longer offers TLS 1.0/1.1 or RSA key transport, so servers
+		// that need them fail here. The raw probes still reach them.
 		legacyTLS(r, host, timeout)
 		if len(r.Versions) == 0 {
 			r.Err = "no TLS handshake: " + err.Error()
@@ -178,9 +176,8 @@ func handshake(r *Result, sni string, timeout time.Duration, cfg *tls.Config) (*
 	return &st, nil
 }
 
-// pin records the address the first connection reached. Later probes go to the same
-// address, so a load-balanced name cannot mix answers from different servers and DNS
-// is asked once per endpoint.
+// pin records the address the first connection reached. Later probes use it, so a
+// load-balanced name cannot mix answers from different servers.
 func pin(r *Result, c net.Conn) {
 	if ta, ok := c.RemoteAddr().(*net.TCPAddr); ok && r.IP == "" {
 		r.IP = ta.IP.String()

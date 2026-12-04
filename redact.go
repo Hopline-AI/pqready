@@ -18,10 +18,10 @@ import (
 
 var ipv4 = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)
 
-// redact replaces, in place, everything in results that identifies the scanned
-// organisation: hostnames, IP addresses, directories, and the names, fingerprints
-// and exact dates of its own certificates. Public CA names are kept. Pseudonyms
-// are an HMAC of the original, stable across scans that share PQREADY_REDACT_KEY.
+// redact replaces, in place, whatever identifies the scanned organisation:
+// hostnames, IP addresses, directories, and the names, fingerprints and exact
+// dates of its own certificates. Public CA names stay. A pseudonym is an HMAC of
+// the original, so it is stable across scans that share PQREADY_REDACT_KEY.
 func redact(results []*Result) {
 	key := []byte(os.Getenv("PQREADY_REDACT_KEY"))
 	if len(key) == 0 {

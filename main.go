@@ -30,7 +30,7 @@ func main() {
 	runScan(os.Args[1:])
 }
 
-// outputs holds the flags every mode shares: the policy and the report files.
+// outputs holds the flags shared by scan and local mode.
 type outputs struct {
 	policy, cbom, html, json *string
 	redact                   *bool
@@ -54,7 +54,6 @@ func (o *outputs) Policy() Policy {
 	return p
 }
 
-// emit prints the text report and writes whichever report files were asked for.
 func (o *outputs) emit(results []*Result, p Policy, at time.Time) {
 	if *o.redact {
 		redact(results)
@@ -148,8 +147,8 @@ The default port is 443 (22 for ssh://). Nothing is sent anywhere except the tar
 	o.emit(results, p, at)
 }
 
-// scanAll scans targets in parallel. Range addresses with no listener are left
-// out of the results; it also returns how many there were, of how many in all.
+// scanAll scans targets in parallel. Range addresses with no listener are left out
+// of the results; silent and ranged count them against all range addresses.
 func scanAll(targets []target, timeout time.Duration, workers int, p Policy) (results []*Result, silent, ranged int) {
 	all := make([]*Result, len(targets))
 	sem := make(chan struct{}, max(workers, 1))

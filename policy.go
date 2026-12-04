@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// This file is the only place that judges algorithms.
-
 type Finding struct{ Severity, ID, Detail string }
 
 const (
@@ -35,7 +33,7 @@ var policies = map[string]Policy{
 		Name:   "nist",
 		TLSKex: []string{"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM1024"},
 		// sntrup761 is not a NIST standard, but it is OpenSSH's long-standing hybrid and
-		// does protect recorded traffic; the report names it so readers can judge.
+		// does protect recorded traffic.
 		SSHKex: []string{"mlkem768x25519-sha256", "mlkem768nistp256-sha256", "mlkem1024nistp384-sha384", "mlkem1024-sha384",
 			"sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"},
 		Sunset:       time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC),
@@ -204,7 +202,6 @@ func assess(r *Result, p Policy) {
 	slices.SortStableFunc(r.Findings, func(a, b Finding) int { return severityRank[a.Severity] - severityRank[b.Severity] })
 }
 
-// kexName names the key exchange a TLS endpoint negotiated.
 func kexName(r *Result) string {
 	switch {
 	case r.Group != "":
@@ -319,7 +316,7 @@ var fixes = map[string]string{
 	"kex-transitional":           "Add pure MLKEM1024 ahead of the hybrid, e.g. OpenSSL 3.5+ Groups MLKEM1024:SecP384r1MLKEM1024. NSA's draft CNSA 2.0 profiles name ML-KEM-1024 on its own.",
 	"kex-transitional/ssh":       "NSA's draft CNSA 2.0 SSH profile names mlkem1024-sha384. Move to it when your SSH server offers it; until then record the hybrid as an exception.",
 	"kex-prefers-classical":      "The server's group order puts a classical group first. List the hybrid first: nginx ssl_ecdh_curve X25519MLKEM768:X25519; Apache SSLOpenSSLConfCmd Groups X25519MLKEM768:X25519; Windows Enable-TlsEccCurve with -Position 0.",
-	"pq-hello-dropped":           "A firewall, IPS or load balancer drops the larger ClientHello (it spans two TCP packets). Upgrade that device's firmware; known cases are listed at tldr.fail. Do not turn off post-quantum key exchange in clients as the fix.",
+	"pq-hello-dropped":           "A firewall, IPS or load balancer drops the larger ClientHello (it spans two TCP packets). Upgrade that device's firmware (known cases: tldr.fail). Turning off post-quantum key exchange in clients is not a fix.",
 	"probe-inconclusive":         "The server closed or timed out without a TLS alert. Rescan with a longer -timeout; if it repeats, check for a middlebox between scanner and server.",
 	"legacy-tls":                 "Disable TLS 1.0 and 1.1 (RFC 8996) and enable TLS 1.3, which hybrid key exchange needs. nginx: ssl_protocols TLSv1.2 TLSv1.3; Apache: SSLProtocol -all +TLSv1.2 +TLSv1.3",
 	"rsa-key-transport":          "Remove TLS_RSA_WITH_* suites: no forward secrecy, so recorded traffic falls with the RSA key. Allow ECDHE suites only, e.g. nginx ssl_ciphers ECDHE+AESGCM:ECDHE+CHACHA20;",
@@ -337,7 +334,6 @@ var fixes = map[string]string{
 	"not-inspected":              "Inspect it by hand, or rerun with the password-protected parts unlocked.",
 }
 
-// fix returns the remediation line for a finding on r.
 func fix(r *Result, id string) string {
 	return cmp.Or(fixes[id+"/"+r.Protocol], fixes[id])
 }

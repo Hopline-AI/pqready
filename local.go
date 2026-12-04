@@ -31,7 +31,6 @@ const maxFileSize = 2 << 20
 
 var skipDirs = map[string]bool{".git": true, "node_modules": true, "vendor": true}
 
-// runLocal inventories certificates, keys and crypto settings on disk.
 func runLocal(args []string) {
 	f := flag.NewFlagSet("pqready local", flag.ExitOnError)
 	o := outputFlags(f)
@@ -241,7 +240,6 @@ func sshKeyAlg(pk ssh.PublicKey) (string, int) {
 	return pk.Type(), 0
 }
 
-// readSSHKeys lists the keys in an authorized_keys or .pub file.
 func readSSHKeys(r *Result, data []byte) {
 	for line := range bytes.Lines(data) {
 		if t := bytes.TrimSpace(line); len(t) == 0 || t[0] == '#' {

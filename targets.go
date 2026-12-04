@@ -24,8 +24,8 @@ var schemes = map[string]struct{ proto, starttls, port string }{
 var wellKnown = map[string]string{"22": "ssh", "25": "smtp", "587": "smtp", "143": "imap", "110": "pop3",
 	"21": "ftp", "389": "ldap", "5432": "postgres"}
 
-// parseTarget turns one target into endpoints: a host, or every address of a
-// CIDR range, on each of ports when the target gives no port itself.
+// parseTarget expands a target into endpoints: its host, or every address of a
+// CIDR range, on each of ports unless the target names a port.
 func parseTarget(s string, ports []string) ([]target, error) {
 	scheme, rest, explicit := strings.Cut(s, "://")
 	scheme = strings.ToLower(scheme)
@@ -81,7 +81,6 @@ func parseTarget(s string, ports []string) ([]target, error) {
 	return out, nil
 }
 
-// parsePorts reads the -p list: comma-separated ports.
 func parsePorts(s string) ([]string, error) {
 	if s == "" {
 		return nil, nil

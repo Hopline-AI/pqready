@@ -6,14 +6,14 @@ research pass. Vendors change defaults often, so confirm against the source befo
 
 ## Standards
 
-- **Hybrid TLS groups** X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024:
+- Hybrid TLS groups X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024:
   [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024) (Aug 2026). SSH hybrids: RFC 10042 (Informational). Pure ML-KEM
   in TLS (draft-ietf-tls-mlkem) and ML-DSA in TLS 1.3 (draft-ietf-tls-mldsa) are still drafts.
-- **CNSA 2.0**, **checked**: NSA's draft profiles require pure ML-KEM-1024, offered first and alone. TLS: `MLKEM1024`
+- CNSA 2.0 (**checked**): NSA's draft profiles require pure ML-KEM-1024, offered first and alone. TLS: `MLKEM1024`
   (0x0202), [draft-becker-cnsa2-tls-profile-06](https://www.ietf.org/archive/id/draft-becker-cnsa2-tls-profile-06.txt).
   SSH: `mlkem1024-sha384`, [draft-becker-cnsa2-ssh-profile-07](https://www.ietf.org/archive/id/draft-becker-cnsa2-ssh-profile-07.txt).
   The P-384 hybrids are not listed, which is why pqready's `cnsa2` policy calls them transitional.
-- **ML-DSA certificates**: RFC 9881 defines ML-DSA in X.509. Publicly trusted ML-DSA certificates are not allowed yet:
+- ML-DSA certificates: RFC 9881 defines ML-DSA in X.509. Publicly trusted ML-DSA certificates are not allowed yet:
   CA/Browser Forum ballot SC106 was in pre-discussion in August 2026
   ([minutes](https://cabforum.org/2026/08/27/2026-08-27-minutes-of-the-server-certificate-working-group/)). Chrome
   plans Merkle Tree Certificates instead of post-quantum X.509 for the public web
@@ -35,7 +35,7 @@ research pass. Vendors change defaults often, so confirm against the source befo
 
 ## Windows (Schannel, IIS, Kestrel)
 
-**Checked**: hybrid groups shipped for Windows Server 2025 in KB5099536 (OS Build 26100.33158, 14 July 2026), and they
+Checked: hybrid groups shipped for Windows Server 2025 in KB5099536 (OS Build 26100.33158, 14 July 2026), and they
 are off by default: "you must enable it". Windows 11 24H2/25H2 got them in KB5089573, 26H1 in KB5095091. Enable with
 `Enable-TlsEccCurve -Name X25519_MLKEM768 -Position 0` or the Group Policy "ECC Curve Order". The exact casing of the
 curve name is unconfirmed. [FAQ](https://techcommunity.microsoft.com/blog/post-quantum-crypto-tech-blog/windows-tls-1-3-and-post-quantum-crypto-faq/4556389),
@@ -53,7 +53,7 @@ curve name is unconfirmed. [FAQ](https://techcommunity.microsoft.com/blog/post-q
 | Traefik | 3.5.0 accepts the name | Yes when `curvePreferences` is unset (Go's default) | `curvePreferences: [X25519MLKEM768, X25519]` | [v3.5.0](https://github.com/traefik/traefik/releases/tag/v3.5.0) |
 | Tomcat | 11.0.12, 10.1.47, 9.0.110 | Follows OpenSSL 3.5 or JDK 27 | `<SSLHostConfig groups="X25519MLKEM768:X25519">` | [changelog](https://tomcat.apache.org/tomcat-11.0-doc/changelog.html) |
 
-**Group order.** OpenSSL with server preference uses the server's order, so `X25519:X25519MLKEM768` picks X25519 and
+Group order: OpenSSL with server preference uses the server's order, so `X25519:X25519MLKEM768` picks X25519 and
 pqready reports `kex-prefers-classical`. Go ignores the order and always prefers the hybrid.
 
 ## Appliances
