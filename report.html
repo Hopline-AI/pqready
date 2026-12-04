@@ -68,7 +68,7 @@
     <p>It cannot see keys in HSMs, cloud KMS or secrets managers, the contents of password-protected keystores, what running services actually negotiate (scan the endpoints for that), clients, source code, or firmware and code signing. A clean result here does not mean the organisation is quantum-safe.</p>
     {{else}}
     <p><strong>What this scan does not cover.</strong> It saw only the server side of the TLS and SSH endpoints listed below, as they answered on {{.At}}.</p>
-    <p>It cannot see outbound connections from your applications, the clients that connect to these servers, traffic behind TLS termination (load balancers, CDNs), STARTTLS services, VPNs and IPsec, source code, keystores, HSMs, or firmware and code signing. A clean result here does not mean the organisation is quantum-safe.</p>
+    <p>It cannot see outbound connections from your applications, the clients that connect to these servers, traffic behind TLS termination (load balancers, CDNs), VPNs and IPsec, source code, keystores (use pqready local), HSMs, or firmware and code signing. A clean result here does not mean the organisation is quantum-safe.</p>
     {{end}}
   </div>
 
