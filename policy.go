@@ -182,12 +182,16 @@ func assess(r *Result, p Policy) {
 			switch strings.ToLower(s.Name) {
 			case "kexalgorithms", "groups", "curves", "ssl_ecdh_curve", "ssl_conf_command groups", "ssl_conf_command curves",
 				"sslopensslconfcmd groups", "sslopensslconfcmd curves", "ssl-default-bind-curves":
+				pq, accepted := "X25519MLKEM768", p.TLSKex
+				if strings.EqualFold(s.Name, "KexAlgorithms") {
+					pq, accepted = "mlkem768x25519-sha256", p.SSHKex
+				}
 				if pinsClassical(s.Value) {
-					pq := "X25519MLKEM768"
-					if strings.EqualFold(s.Name, "KexAlgorithms") {
-						pq = "mlkem768x25519-sha256"
-					}
 					add(high, "kex-pinned-classical", "%s pins classical key exchange (%s). Upgrading OpenSSL or OpenSSH will not turn on post-quantum key exchange while this pin stays; add %s.", at, s.Value, pq)
+				} else if pinsOutside(s.Value, func(g string) bool {
+					return slices.ContainsFunc(accepted, func(a string) bool { return strings.EqualFold(a, g) })
+				}) {
+					add(high, "kex-below-policy", "%s allows no key exchange the %s policy accepts (%s); add %s.", at, p.Name, s.Value, accepted[0])
 				}
 			case "ssl_protocols", "sslprotocol", "ssl-min-ver", "minprotocol", "jdk.tls.disabledalgorithms":
 				if old := allowedLegacy(s); len(old) > 0 {
@@ -228,13 +232,20 @@ func isTrustStore(r *Result) bool {
 // post-quantum option. OpenSSH's +, - and ^ forms edit the defaults, and OpenSSL's DEFAULT
 // and nginx's auto keep them, so those pin nothing.
 func pinsClassical(list string) bool {
+	return pinsOutside(list, func(g string) bool {
+		l := strings.ToLower(g)
+		return isPQ(g) || strings.Contains(l, "mlkem") || strings.Contains(l, "kyber") || strings.Contains(l, "sntrup")
+	})
+}
+
+// pinsOutside reports whether list is an explicit pin with no entry that ok accepts.
+func pinsOutside(list string, ok func(string) bool) bool {
 	if strings.IndexAny(list, "+-^") == 0 {
 		return false
 	}
 	for _, g := range strings.FieldsFunc(list, func(c rune) bool { return strings.ContainsRune(":,/ \t", c) }) {
 		g = strings.TrimLeft(g, "?*") // OpenSSL 3.5: ? skips unknown groups, * sends a key share
-		l := strings.ToLower(g)
-		if isPQ(g) || l == "default" || l == "auto" || strings.Contains(l, "mlkem") || strings.Contains(l, "kyber") || strings.Contains(l, "sntrup") {
+		if l := strings.ToLower(g); l == "default" || l == "auto" || ok(g) {
 			return false
 		}
 	}

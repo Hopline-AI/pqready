@@ -400,11 +400,31 @@ func TestCNSA2(t *testing.T) {
 		{&Result{Protocol: "tls", Group: "MLKEM1024", PQGroups: []string{"MLKEM1024"}, Cipher: "TLS_AES_256_GCM_SHA384"}, nil},
 		{&Result{Protocol: "tls", Group: "SecP384r1MLKEM1024", PQGroups: []string{"SecP384r1MLKEM1024"}, Cipher: "TLS_AES_256_GCM_SHA384"}, []string{"kex-transitional"}},
 		{&Result{Protocol: "ssh", Kex: []string{"mlkem1024-sha384"}, Ciphers: []string{"aes256-gcm@openssh.com"}}, nil},
+		{&Result{Protocol: "file", Settings: []Setting{{Line: 3, Name: "ssl_ecdh_curve", Value: "X25519MLKEM768:X25519"}}}, []string{"kex-below-policy"}},
+		{&Result{Protocol: "file", Settings: []Setting{{Line: 3, Name: "Groups", Value: "MLKEM1024:X25519MLKEM768"}}}, nil},
 		{&Result{Protocol: "ssh", Kex: []string{"mlkem1024nistp384-sha384", "mlkem768x25519-sha256"}, Ciphers: []string{"aes256-gcm@openssh.com"}}, []string{"kex-transitional"}},
 	} {
 		assess(c.r, policies["cnsa2"])
 		if got := ids(c.r); !slices.Equal(got, c.want) {
 			t.Errorf("cnsa2 %s %v%v: findings %v, want %v", c.r.Protocol, c.r.PQGroups, c.r.Kex, got, c.want)
+		}
+	}
+}
+
+func TestPinBelowPolicy(t *testing.T) {
+	for _, c := range []struct {
+		value string
+		want  []string
+	}{
+		{"X25519MLKEM768:X25519", nil},
+		{"auto", nil},
+		{"X25519Kyber768Draft00:X25519", []string{"kex-below-policy"}},
+		{"X25519:prime256v1", []string{"kex-pinned-classical"}},
+	} {
+		r := &Result{Protocol: "file", Settings: []Setting{{Line: 1, Name: "ssl_ecdh_curve", Value: c.value}}}
+		assess(r, policies["nist"])
+		if got := ids(r); !slices.Equal(got, c.want) {
+			t.Errorf("nist, ssl_ecdh_curve %s: findings %v, want %v", c.value, got, c.want)
 		}
 	}
 }
