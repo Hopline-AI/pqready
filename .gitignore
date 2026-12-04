@@ -1,4 +1,5 @@
 /pqready
 *.html
 !report.html
+!docs/sample/*.html
 *.cdx.json

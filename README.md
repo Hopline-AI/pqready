@@ -68,6 +68,10 @@ How to fix
 
 [docs/REMEDIATION.md](docs/REMEDIATION.md) has the per-platform detail behind each fix line, with sources.
 
+A full HTML report from a `-redact`ed scan of Hopline's own web and mail endpoints is in
+[docs/sample](https://hopline-ai.github.io/pqready/sample/network.html), with its
+[CBOM](docs/sample/network.cdx.json).
+
 ## What it checks
 
 ### TLS
